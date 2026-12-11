@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using SynapseSocket.Connections;
 using SynapseSocket.Core;
+using SynapseSocket.Core.Configuration;
 using SynapseSocket.Diagnostics;
 using SynapseSocket.Packets;
 using Xunit;
@@ -161,6 +162,39 @@ public class TelemetryAndLatencyTests
     {
         Assert.Equal(RecordSimulatorChoices(seed: 1234), RecordSimulatorChoices(seed: 1234));
         Assert.NotEqual(RecordSimulatorChoices(seed: 1234), RecordSimulatorChoices(seed: 4321));
+    }
+
+    /// <summary>
+    /// A burst of loss drops every packet sent while it lasts and none after it ends.
+    /// </summary>
+    [Fact]
+    public void LatencySimulator_BurstLoss_DropsEveryPacketUntilTheBurstEnds()
+    {
+        const long StartTicks = 1_000_000_000L;
+
+        LatencySimulatorConfig config = new()
+        {
+            Enabled = true,
+            BurstLossChance = 1.0,
+            BurstLossMilliseconds = 50,
+            Seed = 1,
+        };
+        LatencySimulator simulator = new(config);
+        IPEndPoint target = new(IPAddress.Loopback, 9999);
+        List<int> delivered = [];
+
+        // The first packet starts a burst; with the chance then off, the rest inside the 50 ms window are lost to that same burst.
+        simulator.Process(new([(byte)PacketType.None, 0]), target, StartTicks, (segment, _) => delivered.Add(segment.Array![segment.Offset + 1]));
+        config.BurstLossChance = 0;
+
+        for (int millisecond = 10; millisecond < 50; millisecond += 10)
+            simulator.Process(new([(byte)PacketType.None, (byte)millisecond]), target, StartTicks + millisecond * TimeSpan.TicksPerMillisecond, (segment, _) => delivered.Add(segment.Array![segment.Offset + 1]));
+
+        Assert.Empty(delivered);
+
+        simulator.Process(new([(byte)PacketType.None, 50]), target, StartTicks + 50 * TimeSpan.TicksPerMillisecond, (segment, _) => delivered.Add(segment.Array![segment.Offset + 1]));
+
+        Assert.Equal([50], delivered);
     }
 
     /// <summary>

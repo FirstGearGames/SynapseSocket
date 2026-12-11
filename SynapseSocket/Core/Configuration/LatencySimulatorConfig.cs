@@ -42,6 +42,17 @@ public sealed class LatencySimulatorConfig
     public uint OutOfOrderExtraDelayMilliseconds = 100;
 
     /// <summary>
+    /// Probability in [0, 1] that a given outbound packet starts a burst of loss, during which every packet is dropped for
+    /// <see cref="BurstLossMilliseconds"/>. The packet that starts the burst is dropped too.
+    /// </summary>
+    public double BurstLossChance = 0.0;
+
+    /// <summary>
+    /// How long a burst of loss lasts, in milliseconds. Only used when <see cref="BurstLossChance"/> is greater than zero.
+    /// </summary>
+    public uint BurstLossMilliseconds = 0;
+
+    /// <summary>
     /// The seed for the random choices behind loss, jitter and reordering, so a run can be repeated with the same choices for the
     /// same packets. <see cref="UnsetSeed"/> (0, the default) leaves them unseeded, different on every run.
     /// </summary>

@@ -10,7 +10,7 @@ namespace SynapseSocket.Diagnostics;
 
 /// <summary>
 /// Optional middleware for testing network degradation.
-/// Adds latency, jitter, out-of-order delivery, and packet loss to outgoing packets.
+/// Adds latency, jitter, out-of-order delivery, packet loss and bursts of loss to outgoing packets.
 /// <para>
 /// In the synchronous/poll-driven engine this never blocks the sender: a packet that should be
 /// delayed is copied into a private buffer and parked on an internal queue, then released by
@@ -47,6 +47,11 @@ public sealed class LatencySimulator
     /// engine drives the simulator from one thread, so a single instance is sufficient.
     /// </summary>
     private readonly Random _random;
+
+    /// <summary>
+    /// When the burst of loss under way ends, in <see cref="DateTime.Ticks"/>, or 0 when none has started.
+    /// </summary>
+    private long _burstEndTicks;
 
     /// <summary>
     /// Creates a simulator from the provided configuration.
@@ -90,6 +95,9 @@ public sealed class LatencySimulator
             delayMilliseconds += _config.OutOfOrderExtraDelayMilliseconds > 0 ? _random.Next(0, (int)_config.OutOfOrderExtraDelayMilliseconds) : 0;
 
         if (lossRoll < _config.PacketLossChance)
+            return;
+
+        if (IsLostToBurst(nowTicks))
             return;
 
         if (delayMilliseconds <= 0)
@@ -169,6 +177,27 @@ public sealed class LatencySimulator
             TrackedArrayPool<byte>.Return(deferred.Buffer);
 
         _deferred.Clear();
+    }
+
+    /// <summary>
+    /// Returns whether a packet sent now falls in a burst of loss, starting one when its chance comes up.
+    /// </summary>
+    /// <param name="nowTicks">Current time in <see cref="DateTime.Ticks"/>.</param>
+    /// <returns>True when the packet is lost to a burst.</returns>
+    /// <remarks>
+    /// One burst covers every packet this simulator sends, so on a server it silences every client at once. The roll is skipped when
+    /// no burst chance is set, so a seeded run without bursts makes the same choices it made before bursts existed.
+    /// </remarks>
+    private bool IsLostToBurst(long nowTicks)
+    {
+        if (nowTicks < _burstEndTicks)
+            return true;
+
+        if (_config.BurstLossChance <= 0 || _random.NextDouble() >= _config.BurstLossChance)
+            return false;
+
+        _burstEndTicks = nowTicks + _config.BurstLossMilliseconds * TimeSpan.TicksPerMillisecond;
+        return true;
     }
 
     /// <summary>
