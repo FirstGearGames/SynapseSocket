@@ -212,7 +212,7 @@ public class TelemetryAndLatencyTests
             BaseLatencyMilliseconds = 10,
             JitterMilliseconds = 40,
             PacketLossChance = 0.3,
-            ReorderChance = 0.2,
+            OutOfOrderChance = 0.2,
             Seed = seed,
         });
         IPEndPoint target = new(IPAddress.Loopback, 9999);
@@ -378,7 +378,7 @@ public class TelemetryAndLatencyTests
         {
             c.LatencySimulator.Enabled = true;
             c.LatencySimulator.BaseLatencyMilliseconds = 20;
-            c.LatencySimulator.ReorderChance = 0.5;
+            c.LatencySimulator.OutOfOrderChance = 0.5;
             c.LatencySimulator.OutOfOrderExtraDelayMilliseconds = 200;
         }));
 

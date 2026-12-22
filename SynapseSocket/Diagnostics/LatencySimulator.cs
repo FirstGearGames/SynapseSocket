@@ -91,7 +91,7 @@ public sealed class LatencySimulator
         int jitter = _config.JitterMilliseconds > 0 ? _random.Next(0, (int)_config.JitterMilliseconds) : 0;
         int delayMilliseconds = (int)_config.BaseLatencyMilliseconds + jitter;
 
-        if (_config.ReorderChance > 0 && _random.NextDouble() < _config.ReorderChance)
+        if (_config.OutOfOrderChance > 0 && _random.NextDouble() < _config.OutOfOrderChance)
             delayMilliseconds += _config.OutOfOrderExtraDelayMilliseconds > 0 ? _random.Next(0, (int)_config.OutOfOrderExtraDelayMilliseconds) : 0;
 
         if (lossRoll < _config.PacketLossChance)

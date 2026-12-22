@@ -31,12 +31,12 @@ public abstract class PacketSegmenter : IPoolResettable
     /// <summary>
     /// Configures the segmenter after renting from the pool.
     /// </summary>
-    /// <param name="maximumTransmissionUnit">Maximum wire packet size in bytes; must be greater than <see cref="PacketHeader.MaxHeaderSize"/>.</param>
+    /// <param name="maximumTransmissionUnit">Maximum wire packet size in bytes; must be greater than <see cref="PacketHeader.MaximumHeaderSize"/>.</param>
     /// <param name="maximumSegments">Maximum number of segments a single message may be split into; must be between 1 and 255 inclusive.</param>
     [PoolResettableMethod]
     public void Initialize(uint maximumTransmissionUnit, uint maximumSegments)
     {
-        if (maximumTransmissionUnit is 0 or <= PacketHeader.MaxHeaderSize)
+        if (maximumTransmissionUnit is 0 or <= PacketHeader.MaximumHeaderSize)
             throw new ArgumentOutOfRangeException(nameof(maximumTransmissionUnit));
 
         if (maximumSegments is 0 or > 255)

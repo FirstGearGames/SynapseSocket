@@ -124,12 +124,12 @@ public class HandshakeAndChannelTests
     public void Connect_By_Malformed_Host_And_Port_Raises_ConnectionFailed_And_Throws(string hostAndPort)
     {
         using SynapseManager client = new(TestHarness.ClientConfig());
-        ConnectionRejectedReason? failedReason = null;
+        ConnectionFailedReason? failedReason = null;
         client.ConnectionFailed += (connectionFailedEventArgs) => failedReason = connectionFailedEventArgs.Reason;
         client.Start();
 
         Assert.Throws<ArgumentException>(() => client.Connect(hostAndPort, port: null));
-        Assert.Equal(ConnectionRejectedReason.HostResolutionFailed, failedReason);
+        Assert.Equal(ConnectionFailedReason.HostResolutionFailed, failedReason);
     }
 
     [Theory]
@@ -139,19 +139,19 @@ public class HandshakeAndChannelTests
     public void Connect_With_Out_Of_Range_Port_Raises_ConnectionFailed_And_Throws(int port)
     {
         using SynapseManager client = new(TestHarness.ClientConfig());
-        ConnectionRejectedReason? failedReason = null;
+        ConnectionFailedReason? failedReason = null;
         client.ConnectionFailed += (connectionFailedEventArgs) => failedReason = connectionFailedEventArgs.Reason;
         client.Start();
 
         Assert.Throws<ArgumentException>(() => client.Connect("localhost", port));
-        Assert.Equal(ConnectionRejectedReason.HostResolutionFailed, failedReason);
+        Assert.Equal(ConnectionFailedReason.HostResolutionFailed, failedReason);
     }
 
     [Fact]
     public void Connect_By_Unresolvable_Host_Raises_ConnectionFailed_From_Poll()
     {
         using SynapseManager client = new(TestHarness.ClientConfig());
-        ConnectionRejectedReason? failedReason = null;
+        ConnectionFailedReason? failedReason = null;
         string? failedMessage = null;
         client.ConnectionFailed += (connectionFailedEventArgs) =>
         {
@@ -164,7 +164,7 @@ public class HandshakeAndChannelTests
         Assert.Null(client.Connect("synapse.invalid:7777", port: null));
         Assert.True(TestHarness.PumpUntil(() => failedMessage is not null, 10000, client), "an unresolvable host never reported its failure");
 
-        Assert.Equal(ConnectionRejectedReason.HostResolutionFailed, failedReason);
+        Assert.Equal(ConnectionFailedReason.HostResolutionFailed, failedReason);
         Assert.Contains("synapse.invalid", failedMessage);
         Assert.Empty(client.Connections.Connections);
     }

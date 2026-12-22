@@ -80,7 +80,7 @@ public class SignatureValidatorTests
         client.Connect(new IPEndPoint(IPAddress.Loopback, port));
 
         Assert.True(TestHarness.PumpUntil(
-            () => eventRecorder.FailureReasons.Contains(ConnectionRejectedReason.SignatureRejected), 2000, server, client));
+            () => eventRecorder.FailureReasons.Contains(ConnectionFailedReason.SignatureRejected), 2000, server, client));
         Assert.Equal(0, eventRecorder.ConnectionsEstablished);
     }
 

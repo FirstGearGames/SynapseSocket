@@ -203,7 +203,7 @@ public class PacketTransformTests
         void AllowPiggyback(SynapseConfig synapseConfig)
         {
             ApplyTransform(synapseConfig);
-            synapseConfig.Security.AllowUnknownPackets = true;
+            synapseConfig.Security.UnknownPacketsEnabled = true;
         }
 
         using SynapseManager server = new(TestHarness.ServerConfig(port, AllowPiggyback));

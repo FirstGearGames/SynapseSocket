@@ -114,9 +114,9 @@ public class PayloadIntegrityStressTests
 
             void Tweak(SynapseConfig config)
             {
-                config.CopyReceivedPayloads = true;
+                config.ReceivedPayloadCopyEnabled = true;
                 config.Security.Enabled = false;
-                config.Reliable.MaximumPending = 1000;
+                config.Reliable.MaximumPendingPackets = 1000;
             }
 
             using SynapseManager server = new(TestHarness.ServerConfig(port, Tweak));
@@ -201,8 +201,8 @@ public class PayloadIntegrityStressTests
 
         void Tweak(SynapseConfig config)
         {
-            config.CopyReceivedPayloads = true;
-            config.Reliable.MaximumPending = 1000;
+            config.ReceivedPayloadCopyEnabled = true;
+            config.Reliable.MaximumPendingPackets = 1000;
         }
 
         for (int cycle = 0; cycle < Cycles && corruptions.IsEmpty; cycle++)
@@ -317,9 +317,9 @@ public class PayloadIntegrityStressTests
 
             void Tweak(SynapseConfig config)
             {
-                config.CopyReceivedPayloads = true;
+                config.ReceivedPayloadCopyEnabled = true;
                 config.Security.Enabled = false;
-                config.Reliable.MaximumPending = 1000;
+                config.Reliable.MaximumPendingPackets = 1000;
             }
 
             using SynapseManager server = new(TestHarness.ServerConfig(port, Tweak));
@@ -366,7 +366,7 @@ public class PayloadIntegrityStressTests
     [Fact]
     public void ZeroCopyUnreliablePayloads_StayIntact_AcrossManyPackets()
     {
-        // CopyReceivedPayloads = false hands the ingress engine's own receive buffer straight to the callback on the
+        // ReceivedPayloadCopyEnabled = false hands the ingress engine's own receive buffer straight to the callback on the
         // unreliable fast path. The engine keeps that buffer for every later datagram, so nothing downstream may
         // return it to the shared pool. Two detectors run here: each payload's pattern is validated the instant it is
         // delivered, and datagram-sized canaries are rented AFTER traffic has already flowed, so a receive buffer
@@ -386,7 +386,7 @@ public class PayloadIntegrityStressTests
 
             void Tweak(SynapseConfig config)
             {
-                config.CopyReceivedPayloads = false;
+                config.ReceivedPayloadCopyEnabled = false;
                 config.Security.Enabled = false;
             }
 
@@ -478,7 +478,7 @@ public class PayloadIntegrityStressTests
 
         void Tweak(SynapseConfig config)
         {
-            config.CopyReceivedPayloads = false;
+            config.ReceivedPayloadCopyEnabled = false;
             config.Security.Enabled = false;
         }
 

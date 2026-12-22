@@ -711,7 +711,7 @@ public sealed class SweepFindingTests
         int port = TestHarness.GetFreePort();
         using SynapseManager server = new(TestHarness.ServerConfig(port, config =>
         {
-            config.EnableTelemetry = true;
+            config.TelemetryEnabled = true;
             config.MaximumReceivesPerPoll = Budget;
         }));
         server.Start();
@@ -1220,7 +1220,7 @@ public sealed class SweepFindingTests
             config.MaximumReceivesPerPoll = SynapseConfig.DisabledMaximumReceivesPerPoll;
             // Per-connection rate limiting would otherwise shed most of the flood before it reached the cache;
             // this test is about the cache bound, not the rate limiter.
-            config.Security.MaximumPacketsPerSecond = SecurityConfig.DisabledMaximumPacketsPerSecond;
+            config.Security.MaximumPacketsPerSecond = SecurityConfig.UnsetMaximumPacketsPerSecond;
             config.Security.MaximumBytesPerSecond = SecurityConfig.DisabledMaximumBytesPerSecond;
         }));
         server.Start();
@@ -1309,7 +1309,7 @@ public sealed class SweepFindingTests
         const int ReliableCount = 40;
 
         int port = TestHarness.GetFreePort();
-        using SynapseManager server = new(TestHarness.ServerConfig(port, config => config.EnableTelemetry = true));
+        using SynapseManager server = new(TestHarness.ServerConfig(port, config => config.TelemetryEnabled = true));
         using SynapseManager client = new(TestHarness.ClientConfig());
 
         TestHarness.EventRecorder serverEvents = new();
@@ -1462,7 +1462,7 @@ public sealed class SweepFindingTests
     public void H9_EnqueueRawFromAnotherThread_IsDeferredToPoll()
     {
         int port = TestHarness.GetFreePort();
-        using SynapseManager server = new(TestHarness.ServerConfig(port, config => config.EnableTelemetry = true));
+        using SynapseManager server = new(TestHarness.ServerConfig(port, config => config.TelemetryEnabled = true));
         server.Start();
 
         IPEndPoint target = new(IPAddress.Loopback, TestHarness.GetFreePort());
@@ -1494,7 +1494,7 @@ public sealed class SweepFindingTests
         const int PerThread = 50;
 
         int port = TestHarness.GetFreePort();
-        using SynapseManager server = new(TestHarness.ServerConfig(port, config => config.EnableTelemetry = true));
+        using SynapseManager server = new(TestHarness.ServerConfig(port, config => config.TelemetryEnabled = true));
         server.Start();
 
         IPEndPoint target = new(IPAddress.Loopback, TestHarness.GetFreePort());
@@ -1541,7 +1541,7 @@ public sealed class SweepFindingTests
         using Socket beaconSocket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         beaconSocket.Bind(beaconEndPoint);
 
-        using SynapseManager synapse = new(TestHarness.ClientConfig(config => config.Security.AllowUnknownPackets = true));
+        using SynapseManager synapse = new(TestHarness.ClientConfig(config => config.Security.UnknownPacketsEnabled = true));
         synapse.Start();
 
         using BeaconClient beaconClient = new(synapse, new BeaconClientConfig(beaconEndPoint));
@@ -1711,10 +1711,10 @@ public sealed class SweepFindingTests
     public void M18_OneLostSegment_DoesNotRetransmitTheWholeMessage()
     {
         int port = TestHarness.GetFreePort();
-        using SynapseManager server = new(TestHarness.ServerConfig(port, config => config.EnableTelemetry = true));
+        using SynapseManager server = new(TestHarness.ServerConfig(port, config => config.TelemetryEnabled = true));
         using SynapseManager client = new(TestHarness.ClientConfig(config =>
         {
-            config.EnableTelemetry = true;
+            config.TelemetryEnabled = true;
             config.Reliable.ResendMilliseconds = 200;
             // Drop a small fraction so a segment or two goes missing from the first burst.
             config.LatencySimulator.Enabled = true;

@@ -46,7 +46,7 @@ internal static class Program
         {
             BindEndPoints = [new(IPAddress.Loopback, HostPort)],
             NatTraversal = { Mode = NatTraversalMode.FullCone },
-            Security = { AllowUnknownPackets = true },
+            Security = { UnknownPacketsEnabled = true },
         };
 
         using SynapseManager hostSynapseManager = new(hostSynapseConfig);
@@ -99,7 +99,7 @@ internal static class Program
                 {
                     BindEndPoints = [new(IPAddress.Loopback, joinerPort)],
                     NatTraversal = { Mode = NatTraversalMode.FullCone },
-                    Security = { AllowUnknownPackets = true },
+                    Security = { UnknownPacketsEnabled = true },
                 };
 
                 SynapseManager joinerSynapseManager = new(joinerSynapseConfig);

@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Net;
 using SynapseSocket.Packets;
 
@@ -42,7 +43,7 @@ public sealed class SynapseConfig
 
     /// <summary>
     /// Maximum number of simultaneous connections the engine will accept.
-    /// Handshakes from new peers are rejected with <see cref="Core.Events.ConnectionRejectedReason.ServerFull"/>
+    /// Handshakes from new peers are rejected with <see cref="Core.Events.ConnectionFailedReason.ServerFull"/>
     /// when the limit is reached. Set to <see cref="DisabledMaximumConcurrentConnections"/> (0) to disable.
     /// <para>
     /// Defaults to 4096 rather than unlimited. A handshake is unauthenticated, so every datagram bearing an unseen
@@ -86,7 +87,12 @@ public sealed class SynapseConfig
     /// the native path costs none. Set to false to stay on the managed API everywhere.
     /// </para>
     /// </summary>
-    public bool NativeReceiveEnabled = true;
+    public bool NativeSocketEnabled = true;
+    /// <summary>
+    /// The former name of <see cref="NativeSocketEnabled"/>.
+    /// </summary>
+    [Obsolete("NativeReceiveEnabled was renamed to NativeSocketEnabled; use NativeSocketEnabled instead.")]
+    public bool NativeReceiveEnabled { get => NativeSocketEnabled; set => NativeSocketEnabled = value; }
 
     /// <summary>
     /// Payload segmentation settings: enable/disable per channel, segment limits, and assembly timeouts.
@@ -129,13 +135,23 @@ public sealed class SynapseConfig
     /// sees the wrong bytes. Set this to false once the receiving handlers are known to respect both.
     /// Note: reliable and segmented receives always copy internally regardless of this setting.
     /// </remarks>
-    public bool CopyReceivedPayloads = true;
+    public bool ReceivedPayloadCopyEnabled = true;
+    /// <summary>
+    /// The former name of <see cref="ReceivedPayloadCopyEnabled"/>.
+    /// </summary>
+    [Obsolete("CopyReceivedPayloads was renamed to ReceivedPayloadCopyEnabled; use ReceivedPayloadCopyEnabled instead.")]
+    public bool CopyReceivedPayloads { get => ReceivedPayloadCopyEnabled; set => ReceivedPayloadCopyEnabled = value; }
 
     /// <summary>
     /// Enables telemetry counters.
     /// Has a minor performance cost; disable in production if not needed.
     /// </summary>
-    public bool EnableTelemetry = false;
+    public bool TelemetryEnabled = false;
+    /// <summary>
+    /// The former name of <see cref="TelemetryEnabled"/>.
+    /// </summary>
+    [Obsolete("EnableTelemetry was renamed to TelemetryEnabled; use TelemetryEnabled instead.")]
+    public bool EnableTelemetry { get => TelemetryEnabled; set => TelemetryEnabled = value; }
 
     /// <summary>
     /// OS-connects the bound socket to the single remote passed to <see cref="SynapseManager.Connect(IPEndPoint)"/>, so datagrams flow

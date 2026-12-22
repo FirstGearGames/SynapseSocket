@@ -1,3 +1,4 @@
+using System;
 using SynapseSocket.Security;
 
 namespace SynapseSocket.Core.Configuration;
@@ -12,7 +13,7 @@ public sealed class SecurityConfig
 
     /// <summary>
     /// Maximum packets per second allowed per signature.
-    /// Set to <see cref="DisabledMaximumPacketsPerSecond"/> (0) to disable packet rate limiting.
+    /// Set to <see cref="UnsetMaximumPacketsPerSecond"/> (0) to disable packet rate limiting.
     /// <para>
     /// Calibrated against <see cref="MaximumBytesPerSecond"/>: at the default 1200-byte MTU, 2 MiB/s needs roughly
     /// 1750 packets/second, so a lower packet cap would make the byte allowance unreachable and silently become the
@@ -46,7 +47,12 @@ public sealed class SecurityConfig
     /// exceeds this value, the sender is immediately blacklisted.
     /// Set to <see cref="DisabledMaximumReassembledPacketSize"/> (0) to disable this check.
     /// </summary>
-    public uint MaximumReassembledPacketSize = 0;
+    public uint MaximumReassembledPacketBytes = 0;
+    /// <summary>
+    /// The former name of <see cref="MaximumReassembledPacketBytes"/>.
+    /// </summary>
+    [Obsolete("MaximumReassembledPacketSize was renamed to MaximumReassembledPacketBytes; use MaximumReassembledPacketBytes instead.")]
+    public uint MaximumReassembledPacketSize { get => MaximumReassembledPacketBytes; set => MaximumReassembledPacketBytes = value; }
 
     /// <summary>
     /// Live connection count at or above which a handshake from an unknown endpoint must prove return-routability
@@ -84,7 +90,7 @@ public sealed class SecurityConfig
 
     /// <summary>
     /// How long a blacklist entry remains in force, in milliseconds. Defaults to 5 minutes.
-    /// Set to <see cref="PermanentBlacklistDuration"/> (0) for entries that never expire.
+    /// Set to <see cref="PermanentBlacklistDurationMilliseconds"/> (0) for entries that never expire.
     /// <para>
     /// An unbounded, never-expiring blacklist is both a permanent lockout for any peer that trips it once and a
     /// remotely-driven memory leak, since a new entry can be minted per source address.
@@ -121,7 +127,12 @@ public sealed class SecurityConfig
     /// Enable this only when an external protocol (e.g. a rendezvous/beacon client) intentionally
     /// piggybacks on the Synapse UDP socket.
     /// </summary>
-    public bool AllowUnknownPackets = false;
+    public bool UnknownPacketsEnabled = false;
+    /// <summary>
+    /// The former name of <see cref="UnknownPacketsEnabled"/>.
+    /// </summary>
+    [Obsolete("AllowUnknownPackets was renamed to UnknownPacketsEnabled; use UnknownPacketsEnabled instead.")]
+    public bool AllowUnknownPackets { get => UnknownPacketsEnabled; set => UnknownPacketsEnabled = value; }
 
     /// <summary>
     /// When true, this side asks for the session token on every data packet, and a connection carries it there when the peer's
@@ -145,7 +156,12 @@ public sealed class SecurityConfig
     /// <summary>
     /// Sentinel value: pass as <see cref="MaximumPacketsPerSecond"/> to disable packet rate limiting.
     /// </summary>
-    public const uint DisabledMaximumPacketsPerSecond = 0;
+    public const uint UnsetMaximumPacketsPerSecond = 0;
+    /// <summary>
+    /// The former name of <see cref="UnsetMaximumPacketsPerSecond"/>.
+    /// </summary>
+    [Obsolete("DisabledMaximumPacketsPerSecond was renamed to UnsetMaximumPacketsPerSecond; use UnsetMaximumPacketsPerSecond instead.")]
+    public const uint DisabledMaximumPacketsPerSecond = UnsetMaximumPacketsPerSecond;
 
     /// <summary>
     /// Sentinel value: pass as <see cref="MaximumBytesPerSecond"/> to disable bytes rate limiting.
@@ -158,14 +174,19 @@ public sealed class SecurityConfig
     public const uint DisabledMaximumOutOfOrderReliablePackets = 0;
 
     /// <summary>
-    /// Sentinel value: pass as <see cref="MaximumReassembledPacketSize"/> to disable the reassembled packet size check.
+    /// Sentinel value: pass as <see cref="MaximumReassembledPacketBytes"/> to disable the reassembled packet size check.
     /// </summary>
     public const uint DisabledMaximumReassembledPacketSize = 0;
 
     /// <summary>
     /// Sentinel value: pass as <see cref="BlacklistDurationMilliseconds"/> to make blacklist entries permanent.
     /// </summary>
-    public const uint PermanentBlacklistDuration = 0;
+    public const uint PermanentBlacklistDurationMilliseconds = 0;
+    /// <summary>
+    /// The former name of <see cref="PermanentBlacklistDurationMilliseconds"/>.
+    /// </summary>
+    [Obsolete("PermanentBlacklistDuration was renamed to PermanentBlacklistDurationMilliseconds; use PermanentBlacklistDurationMilliseconds instead.")]
+    public const uint PermanentBlacklistDuration = PermanentBlacklistDurationMilliseconds;
 
     /// <summary>
     /// Sentinel value: pass as <see cref="HandshakeChallengeThreshold"/> to never require a return-routability proof.

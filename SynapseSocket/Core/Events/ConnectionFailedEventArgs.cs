@@ -15,7 +15,7 @@ public struct ConnectionFailedEventArgs
     /// <summary>
     /// The reason the connection was rejected or failed.
     /// </summary>
-    public ConnectionRejectedReason Reason { get; private set; }
+    public ConnectionFailedReason Reason { get; private set; }
 
     /// <summary>
     /// An optional message providing additional context.
@@ -25,10 +25,10 @@ public struct ConnectionFailedEventArgs
     /// <summary>
     /// Initialises a new instance of <see cref="ConnectionFailedEventArgs"/>.
     /// </summary>
-    public ConnectionFailedEventArgs(IPEndPoint? endPoint, ConnectionRejectedReason connectionRejectedReason, string? message)
+    public ConnectionFailedEventArgs(IPEndPoint? endPoint, ConnectionFailedReason connectionFailedReason, string? message)
     {
         EndPoint = endPoint;
-        Reason = connectionRejectedReason;
+        Reason = connectionFailedReason;
         Message = message;
     }
 }

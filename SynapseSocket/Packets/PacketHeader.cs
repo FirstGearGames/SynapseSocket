@@ -44,7 +44,12 @@ public static class PacketHeader
     /// <summary>
     /// Maximum theoretical header size (all optional fields present).
     /// </summary>
-    public const int MaxHeaderSize = TypeSize + SequenceSize + SegmentSize;
+    public const int MaximumHeaderSize = TypeSize + SequenceSize + SegmentSize;
+    /// <summary>
+    /// The former name of <see cref="MaximumHeaderSize"/>.
+    /// </summary>
+    [Obsolete("MaxHeaderSize was renamed to MaximumHeaderSize; use MaximumHeaderSize instead.")]
+    public const int MaxHeaderSize = MaximumHeaderSize;
 
     /// <summary>
     /// Bytes of segment bitmap carried by a <see cref="PacketType.SegmentAck"/>: one bit per segment index, and a

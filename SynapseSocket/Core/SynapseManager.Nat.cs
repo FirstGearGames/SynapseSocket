@@ -80,7 +80,7 @@ public sealed partial class SynapseManager
     /// <summary>
     /// Advances every pending hole-punch: sends due probe bursts, retires connections that have established or
     /// otherwise left the pending state, and raises <see cref="ConnectionFailed"/> with
-    /// <see cref="ConnectionRejectedReason.NatTraversalFailed"/> for attempts that exhaust their retries.
+    /// <see cref="ConnectionFailedReason.NatTraversalFailed"/> for attempts that exhaust their retries.
     /// </summary>
     /// <param name="nowTicks">Current time in <see cref="DateTime.Ticks"/>.</param>
     private void AdvanceNatPunches(long nowTicks)
@@ -107,7 +107,7 @@ public sealed partial class SynapseManager
             {
                 // Removed before the handler runs, which may stop the engine or disconnect other pending connections.
                 _natPunches.RemoveAt(i);
-                RaiseConnectionFailed(punch.EndPoint, ConnectionRejectedReason.NatTraversalFailed, null);
+                RaiseConnectionFailed(punch.EndPoint, ConnectionFailedReason.NatTraversalFailed, null);
 
                 // The handler can have shrunk the list beneath this index. Entries it shifted down are still visited.
                 i = Math.Min(i, _natPunches.Count);

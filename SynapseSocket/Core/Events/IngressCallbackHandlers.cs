@@ -17,7 +17,7 @@ namespace SynapseSocket.Core.Events;
 /// <see cref="System.Buffers.ArrayPool{T}"/> for this delivery alone. Ownership transfers to the subscriber, which
 /// must return the buffer once the delivery completes. False when the buffer belongs to the ingress engine itself
 /// (the zero-copy unreliable fast path under
-/// <see cref="SynapseSocket.Core.Configuration.SynapseConfig.CopyReceivedPayloads"/>), in which case the subscriber
+/// <see cref="SynapseSocket.Core.Configuration.SynapseConfig.ReceivedPayloadCopyEnabled"/>), in which case the subscriber
 /// must not return it: the engine keeps reading and writing it for every later datagram and returns it at shutdown.
 /// </param>
 internal delegate void PayloadDeliveredHandler(SynapseConnection synapseConnection, ArraySegment<byte> payload, bool isReliable, bool isPayloadRented);
@@ -30,7 +30,7 @@ internal delegate void ConnectionHandler(SynapseConnection synapseConnection);
 /// <summary>
 /// Fired by the ingress path when a connection attempt is rejected before it could be established.
 /// </summary>
-internal delegate void ConnectionFailedCallbackHandler(IPEndPoint? endPoint, ConnectionRejectedReason connectionRejectedReason, string? message);
+internal delegate void ConnectionFailedCallbackHandler(IPEndPoint? endPoint, ConnectionFailedReason connectionFailedReason, string? message);
 
 /// <summary>
 /// Fired by the ingress path when a violation is detected.
@@ -40,7 +40,7 @@ internal delegate void ViolationCallbackHandler(IPEndPoint endPoint, ulong signa
 /// <summary>
 /// Raised when the ingress path receives a datagram whose first byte is not a recognised
 /// Synapse <see cref="SynapseSocket.Packets.PacketType"/> value, and
-/// <see cref="SynapseSocket.Core.Configuration.SecurityConfig.AllowUnknownPackets"/> is true.
+/// <see cref="SynapseSocket.Core.Configuration.SecurityConfig.UnknownPacketsEnabled"/> is true.
 /// Allows external protocols (e.g. a rendezvous/beacon client) to piggyback on the Synapse UDP
 /// socket so that the NAT mapping opened by talking to the external service is the same mapping
 /// used for P2P traffic.

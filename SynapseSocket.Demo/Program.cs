@@ -28,7 +28,7 @@ internal static class Program
         SynapseConfig serverConfig = new()
         {
             BindEndPoints = [new(IPAddress.Any, Port)],
-            EnableTelemetry = true,
+            TelemetryEnabled = true,
             Segment = { MaximumSegments = 128, UnreliableMode = UnreliableSegmentMode.SegmentUnreliable },
         };
 
@@ -41,7 +41,7 @@ internal static class Program
         SynapseConfig clientConfig = new()
         {
             BindEndPoints = [new(IPAddress.Any, 0)],
-            EnableTelemetry = true,
+            TelemetryEnabled = true,
             Segment = { MaximumSegments = 128, UnreliableMode = UnreliableSegmentMode.SegmentUnreliable },
         };
 

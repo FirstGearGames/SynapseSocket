@@ -1,3 +1,4 @@
+using System;
 namespace SynapseSocket.Core.Configuration;
 
 /// <summary>
@@ -32,12 +33,17 @@ public sealed class LatencySimulatorConfig
     /// When triggered, a random value in [0, <see cref="OutOfOrderExtraDelayMilliseconds"/>) is added
     /// on top of <see cref="BaseLatencyMilliseconds"/> and jitter.
     /// </summary>
-    public double ReorderChance = 0.0;
+    public double OutOfOrderChance = 0.0;
+    /// <summary>
+    /// The former name of <see cref="OutOfOrderChance"/>.
+    /// </summary>
+    [Obsolete("ReorderChance was renamed to OutOfOrderChance; use OutOfOrderChance instead.")]
+    public double ReorderChance { get => OutOfOrderChance; set => OutOfOrderChance = value; }
 
     /// <summary>
     /// Maximum extra delay, in milliseconds, added to packets selected for reordering.
     /// A random value in [0, OutOfOrderExtraDelayMilliseconds) is chosen per affected packet.
-    /// Only used when <see cref="ReorderChance"/> is greater than zero.
+    /// Only used when <see cref="OutOfOrderChance"/> is greater than zero.
     /// </summary>
     public uint OutOfOrderExtraDelayMilliseconds = 100;
 

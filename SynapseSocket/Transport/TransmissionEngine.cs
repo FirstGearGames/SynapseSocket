@@ -160,7 +160,7 @@ public sealed partial class TransmissionEngine
 
 #if !NET8_0_OR_GREATER
         // net8.0 has no native send path to select: its SocketAddress SendTo overload already allocates nothing.
-        _useNativeSend = config.NativeReceiveEnabled && NativeSocket.IsSupported;
+        _useNativeSend = config.NativeSocketEnabled && NativeSocket.IsSupported;
 #endif
     }
 
@@ -268,7 +268,7 @@ public sealed partial class TransmissionEngine
     {
         /* Refused with a result rather than an exception: a peer that stops acknowledging fills the backlog, and an exception would then
          * be thrown, allocated and usually logged on every reliable send to it until the retry limit drops it. */
-        if (synapseConnection.PendingReliableQueue.Count >= _config.Reliable.MaximumPending)
+        if (synapseConnection.PendingReliableQueue.Count >= _config.Reliable.MaximumPendingPackets)
             return SendResult.Dropped;
 
         const PacketType Type = PacketType.Reliable;
@@ -330,7 +330,7 @@ public sealed partial class TransmissionEngine
     internal SendResult SendSegmented(SynapseConnection synapseConnection, ArraySegment<byte> payload, bool isReliable, PacketSplitter splitter)
     {
         // Refused with a result rather than an exception, as in SendReliableUnsegmented.
-        if (isReliable && synapseConnection.PendingReliableQueue.Count >= _config.Reliable.MaximumPending)
+        if (isReliable && synapseConnection.PendingReliableQueue.Count >= _config.Reliable.MaximumPendingPackets)
             return SendResult.Dropped;
 
         // One last-sent stamp covers the whole burst rather than routing each segment through SendToConnection.

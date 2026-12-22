@@ -349,7 +349,7 @@ public sealed class SecuritySweepTests
         }
 
         Assert.True(
-            pair.ClientConnection.State is ConnectionState.Connected && !pair.ServerEvents.FailureReasons.Contains(ConnectionRejectedReason.Blacklisted),
+            pair.ClientConnection.State is ConnectionState.Connected && !pair.ServerEvents.FailureReasons.Contains(ConnectionFailedReason.Blacklisted),
             $"five forged datagrams banned the victim for BlacklistDurationMilliseconds; its last reconnect is [{pair.ClientConnection.State}], refusals [{string.Join(", ", pair.ServerEvents.FailureReasons)}]");
     }
 
@@ -528,7 +528,7 @@ public sealed class SecuritySweepTests
         const int RoundCount = 2;
 
         int port = TestHarness.GetFreePort();
-        using SynapseManager server = new(TestHarness.ServerConfig(port, config => config.Security.AllowUnknownPackets = isUnknownPacketHandlerRefusing));
+        using SynapseManager server = new(TestHarness.ServerConfig(port, config => config.Security.UnknownPacketsEnabled = isUnknownPacketHandlerRefusing));
 
         if (isUnknownPacketHandlerRefusing)
             server.UnknownPacketReceived += (_, _) => FilterResult.SignatureFailure;
@@ -607,7 +607,7 @@ public sealed class SecuritySweepTests
     /// </summary>
     /// <remarks>
     /// Sent at the default rate limits, paced under them, so the run takes about fifteen seconds. Each message declares the 255 segments
-    /// the protocol allows, which nothing bounds while <see cref="SecurityConfig.MaximumReassembledPacketSize"/> is at its default of 0.
+    /// the protocol allows, which nothing bounds while <see cref="SecurityConfig.MaximumReassembledPacketBytes"/> is at its default of 0.
     /// </remarks>
     [Fact]
     public void SYNREL1_PeerThatNeverFillsAGap_PinsNoMoreThanItsByteAllowance()
@@ -1070,7 +1070,7 @@ public sealed class SecuritySweepTests
         {
             if (receiverLimits is ReceiverLimits.RateLimitsDisabled)
             {
-                config.Security.MaximumPacketsPerSecond = SecurityConfig.DisabledMaximumPacketsPerSecond;
+                config.Security.MaximumPacketsPerSecond = SecurityConfig.UnsetMaximumPacketsPerSecond;
                 config.Security.MaximumBytesPerSecond = SecurityConfig.DisabledMaximumBytesPerSecond;
             }
             else if (receiverLimits is ReceiverLimits.SecurityDisabled)
@@ -1224,7 +1224,7 @@ public sealed class SecuritySweepTests
     }
 
     /// <summary>
-    /// SYNREL-4: a reliable send past <see cref="ReliableConfig.MaximumPending"/> unacknowledged messages is refused with
+    /// SYNREL-4: a reliable send past <see cref="ReliableConfig.MaximumPendingPackets"/> unacknowledged messages is refused with
     /// <see cref="SendResult.Dropped"/>, without the exception that a peer which never acknowledges could otherwise draw on every send.
     /// </summary>
     [Fact]
@@ -1245,7 +1245,7 @@ public sealed class SecuritySweepTests
         ArraySegment<byte> payload = new(new byte[8]);
         ArraySegment<byte> segmentedPayload = new(new byte[server.MaximumPayloadSize * 2]);
 
-        for (int i = 0; i < server.Config.Reliable.MaximumPending; i++)
+        for (int i = 0; i < server.Config.Reliable.MaximumPendingPackets; i++)
             server.Send(peerConnection, payload, isReliable: true);
 
         Assert.Equal(SendResult.Dropped, server.Send(peerConnection, payload, isReliable: true));
@@ -1336,7 +1336,7 @@ public sealed class SecuritySweepTests
     /// SYNCONN-1: with data session tokens on at both ends, a segment forged from a connected peer's address that would be a violation from
     /// the peer itself is dropped and counted instead, and the peer's session goes on untouched: a segment larger than the transmission unit
     /// on either channel, one contradicting the segment count its message opened with, and one declaring an assembly over
-    /// <see cref="SecurityConfig.MaximumReassembledPacketSize"/>.
+    /// <see cref="SecurityConfig.MaximumReassembledPacketBytes"/>.
     /// </summary>
     /// <param name="malformedSegment">Which malformed segment is forged.</param>
     [Theory]
@@ -1352,7 +1352,7 @@ public sealed class SecuritySweepTests
             synapseConfig =>
             {
                 EnableDataSessionToken(synapseConfig);
-                synapseConfig.Security.MaximumReassembledPacketSize = 100_000;
+                synapseConfig.Security.MaximumReassembledPacketBytes = 100_000;
             },
             EnableDataSessionToken);
 
@@ -1766,7 +1766,7 @@ public sealed class SecuritySweepTests
         void Configure(SynapseConfig synapseConfig)
         {
             synapseConfig.Security.DataSessionTokenEnabled = isDataSessionTokenEnabled;
-            synapseConfig.Security.MaximumPacketsPerSecond = SecurityConfig.DisabledMaximumPacketsPerSecond;
+            synapseConfig.Security.MaximumPacketsPerSecond = SecurityConfig.UnsetMaximumPacketsPerSecond;
             synapseConfig.Security.MaximumBytesPerSecond = SecurityConfig.DisabledMaximumBytesPerSecond;
         }
 
@@ -2140,7 +2140,7 @@ public sealed class SecuritySweepTests
         ContradictingSegmentCount,
         /// <summary>
         /// A reliable segment declaring 255 segments, which at the transmission unit is more than the server's
-        /// <see cref="SecurityConfig.MaximumReassembledPacketSize"/> allows.
+        /// <see cref="SecurityConfig.MaximumReassembledPacketBytes"/> allows.
         /// </summary>
         DeclaredAssemblyOversized
     }

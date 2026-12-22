@@ -40,7 +40,7 @@ public static class TestHarness
         SynapseConfig synapseConfig = new()
         {
             BindEndPoints = { new(IPAddress.Loopback, port) },
-            EnableTelemetry = true
+            TelemetryEnabled = true
         };
         tweak?.Invoke(synapseConfig);
         return synapseConfig;
@@ -54,7 +54,7 @@ public static class TestHarness
         SynapseConfig synapseConfig = new()
         {
             BindEndPoints = { new(IPAddress.Loopback, 0) },
-            EnableTelemetry = true
+            TelemetryEnabled = true
         };
         tweak?.Invoke(synapseConfig);
         return synapseConfig;
@@ -152,7 +152,7 @@ public static class TestHarness
         public int Violations => Volatile.Read(ref _violations);
 
         public ConcurrentBag<byte[]> Payloads { get; } = [];
-        public ConcurrentBag<ConnectionRejectedReason> FailureReasons { get; } = [];
+        public ConcurrentBag<ConnectionFailedReason> FailureReasons { get; } = [];
         public ConcurrentBag<ViolationReason> ViolationReasons { get; } = [];
 
         public void Attach(SynapseManager engine)

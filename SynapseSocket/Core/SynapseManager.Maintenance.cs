@@ -55,7 +55,7 @@ public sealed partial class SynapseManager
     /// <summary>
     /// Maximum number of packets a single connection may receive per second before further packets are dropped.
     /// Derived from <see cref="SynapseSocket.Core.Configuration.SecurityConfig.MaximumPacketsPerSecond"/>.
-    /// Set to <see cref="SynapseSocket.Core.Configuration.SecurityConfig.DisabledMaximumPacketsPerSecond"/> when the limit is disabled.
+    /// Set to <see cref="SynapseSocket.Core.Configuration.SecurityConfig.UnsetMaximumPacketsPerSecond"/> when the limit is disabled.
     /// </summary>
     private readonly uint _maximumPacketsPerSecond;
     /// <summary>
@@ -286,7 +286,7 @@ public sealed partial class SynapseManager
     /// </summary>
     private void ResetInboundRateCounters(long nowTicks, SynapseConnection synapseConnection)
     {
-        if (_maximumPacketsPerSecond == SecurityConfig.DisabledMaximumPacketsPerSecond && _maximumBytesPerSecond == SecurityConfig.DisabledMaximumBytesPerSecond)
+        if (_maximumPacketsPerSecond == SecurityConfig.UnsetMaximumPacketsPerSecond && _maximumBytesPerSecond == SecurityConfig.DisabledMaximumBytesPerSecond)
             return;
 
         synapseConnection.ResetInboundRateCounters(nowTicks);
@@ -375,7 +375,7 @@ public sealed partial class SynapseManager
         if (_segmentAssemblyTimeoutTicks == UnsetSegmentAssemblyTimeoutTicks)
             return;
 
-        synapseConnection.Reassembler?.RemoveExpiredSegments(nowTicks, _segmentAssemblyTimeoutTicks);
+        synapseConnection.Reassembler?.RemoveExpiredAssemblies(nowTicks, _segmentAssemblyTimeoutTicks);
 
         // The same sweep by the same rule, so the bytes the held-byte budget counts leave with the assemblies holding them.
         synapseConnection.RemoveExpiredSplitMessages(nowTicks, _segmentAssemblyTimeoutTicks);

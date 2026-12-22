@@ -502,7 +502,7 @@ public class ConnectionReleasedTests
         client.Stop();
 
         Assert.True(isRestarted, "Stop did not release the pending connection.");
-        Assert.True(TestHarness.PumpUntil(() => clientEventRecorder.FailureReasons.Contains(ConnectionRejectedReason.NatTraversalFailed), WaitMilliseconds, client), "The punch registered during Stop was discarded by it.");
+        Assert.True(TestHarness.PumpUntil(() => clientEventRecorder.FailureReasons.Contains(ConnectionFailedReason.NatTraversalFailed), WaitMilliseconds, client), "The punch registered during Stop was discarded by it.");
     }
 
     /// <summary>
@@ -523,7 +523,7 @@ public class ConnectionReleasedTests
 
         client.ConnectionFailed += connectionFailedEventArgs =>
         {
-            if (connectionFailedEventArgs.Reason is ConnectionRejectedReason.NatTraversalFailed)
+            if (connectionFailedEventArgs.Reason is ConnectionFailedReason.NatTraversalFailed)
                 client.Stop();
         };
 

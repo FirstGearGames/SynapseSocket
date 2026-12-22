@@ -1,3 +1,4 @@
+using System;
 namespace SynapseSocket.Core.Configuration;
 
 /// <summary>
@@ -11,7 +12,12 @@ public sealed class ReliableConfig
     /// Maximum number of unacknowledged reliable packets per connection before backpressure is applied. A reliable send past it is
     /// refused with <see cref="SynapseSocket.Core.SendResult.Dropped"/> and never takes a sequence number.
     /// </summary>
-    public uint MaximumPending = 256;
+    public uint MaximumPendingPackets = 256;
+    /// <summary>
+    /// The former name of <see cref="MaximumPendingPackets"/>.
+    /// </summary>
+    [Obsolete("MaximumPending was renamed to MaximumPendingPackets; use MaximumPendingPackets instead.")]
+    public uint MaximumPending { get => MaximumPendingPackets; set => MaximumPendingPackets = value; }
 
     /// <summary>
     /// Time in milliseconds before an unacknowledged reliable packet is retransmitted.

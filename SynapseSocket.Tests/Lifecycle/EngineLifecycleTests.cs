@@ -55,7 +55,7 @@ public class EngineLifecycleTests
         /* Zero-copy is safe to switch on now that the payload dispatch only returns buffers it actually rented, but it
          * hands out a segment of a reused 64 KiB buffer whose bytes outside the segment belong to other datagrams. The
          * copy stays on by default so a handler that ignores the segment's offset and count cannot silently misread. */
-        Assert.True(synapseConfig.CopyReceivedPayloads);
+        Assert.True(synapseConfig.ReceivedPayloadCopyEnabled);
     }
 
     [Fact]
@@ -98,10 +98,10 @@ public class EngineLifecycleTests
         SynapseConfig synapseConfig = TestHarness.ServerConfig(port);
         using SynapseManager engine = new(synapseConfig);
 
-        ConnectionRejectedReason? connectionRejectedReason = null;
-        engine.ConnectionFailed += (connectionFailedEventArgs) => connectionRejectedReason = connectionFailedEventArgs.Reason;
+        ConnectionFailedReason? connectionFailedReason = null;
+        engine.ConnectionFailed += (connectionFailedEventArgs) => connectionFailedReason = connectionFailedEventArgs.Reason;
 
         Assert.Throws<InvalidOperationException>(() => engine.Start());
-        Assert.Equal(ConnectionRejectedReason.BindFailed, connectionRejectedReason);
+        Assert.Equal(ConnectionFailedReason.BindFailed, connectionFailedReason);
     }
 }

@@ -39,7 +39,7 @@ public class OutOfOrderTests
             // Every packet gets a random extra delay up to 200 ms, released over successive polls. Guarantees mixed arrival order.
             c.LatencySimulator.Enabled = true;
             c.LatencySimulator.BaseLatencyMilliseconds = 0;
-            c.LatencySimulator.ReorderChance = 1.0;
+            c.LatencySimulator.OutOfOrderChance = 1.0;
             c.LatencySimulator.OutOfOrderExtraDelayMilliseconds = 200;
         }));
 
@@ -94,7 +94,7 @@ public class OutOfOrderTests
 
             c.LatencySimulator.Enabled = true;
             c.LatencySimulator.BaseLatencyMilliseconds = 0;
-            c.LatencySimulator.ReorderChance = 1.0;
+            c.LatencySimulator.OutOfOrderChance = 1.0;
             c.LatencySimulator.OutOfOrderExtraDelayMilliseconds = 200;
         }));
 
@@ -138,7 +138,7 @@ public class OutOfOrderTests
         {
             c.LatencySimulator.Enabled = true;
             c.LatencySimulator.BaseLatencyMilliseconds = 0;
-            c.LatencySimulator.ReorderChance = 1.0;
+            c.LatencySimulator.OutOfOrderChance = 1.0;
             // Wide window: individual packets pick a random delay in [0, 250) ms,
             // so three packets sent back-to-back will very likely arrive in a
             // different order than sent.

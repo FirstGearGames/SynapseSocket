@@ -34,7 +34,7 @@ public sealed class ConnectionConfig
     /// <see cref="FullConeNatConfig.DirectAttemptMilliseconds"/> plus <see cref="NatTraversalConfig.MaximumAttempts"/>
     /// intervals of <see cref="NatTraversalConfig.IntervalMilliseconds"/>, or the <see cref="SynapseSocket.Core.SynapseManager"/>
     /// constructor rejects it. A shorter timeout would end the connection mid-punch, before the punch could report
-    /// <see cref="SynapseSocket.Core.Events.ConnectionRejectedReason.NatTraversalFailed"/>.
+    /// <see cref="SynapseSocket.Core.Events.ConnectionFailedReason.NatTraversalFailed"/>.
     /// </para>
     /// </remarks>
     public uint HandshakeTimeoutMilliseconds = UnsetHandshakeTimeoutMilliseconds;
@@ -60,7 +60,7 @@ public sealed class ConnectionConfig
 
     /// <summary>
     /// Seconds a host name passed to <see cref="SynapseSocket.Core.SynapseManager.Connect(string, int?)"/> may take to resolve
-    /// before the connect is abandoned with <see cref="SynapseSocket.Core.Events.ConnectionRejectedReason.HostResolutionFailed"/>.
+    /// before the connect is abandoned with <see cref="SynapseSocket.Core.Events.ConnectionFailedReason.HostResolutionFailed"/>.
     /// Defaults to 5.
     /// </summary>
     /// <remarks>Covers the DNS lookup only. The handshake that follows has its own <see cref="HandshakeTimeoutMilliseconds"/>.</remarks>

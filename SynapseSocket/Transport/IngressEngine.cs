@@ -189,7 +189,7 @@ internal sealed partial class IngressEngine
     /// </summary>
     private readonly IPacketTransform? _packetTransform;
     /// <summary>
-    /// Effective reassembled packet size cap: <see cref="SecurityConfig.MaximumReassembledPacketSize"/> converted from
+    /// Effective reassembled packet size cap: <see cref="SecurityConfig.MaximumReassembledPacketBytes"/> converted from
     /// 0 (disabled) to <see cref="SynapseConfig.EffectiveUnlimitedValueUInt32"/> so the hot-path check is a single
     /// comparison with no zero guard.
     /// </summary>
@@ -262,7 +262,7 @@ internal sealed partial class IngressEngine
     /// <summary>
     /// Violation detail reported when a peer declares a reassembled size above the configured ceiling.
     /// </summary>
-    private const string ViolationSegmentAssemblyOversized = "Declared segment assembly size exceeds MaximumReassembledPacketSize.";
+    private const string ViolationSegmentAssemblyOversized = "Declared segment assembly size exceeds MaximumReassembledPacketBytes.";
     /// <summary>
     /// Violation detail reported when a segment reappears with a different segment count or reliability flag than
     /// the assembly it belongs to was opened with.
@@ -339,7 +339,7 @@ internal sealed partial class IngressEngine
         _sender = sender;
         _telemetry = telemetry;
 
-        _copyReceivedPayloads = _config.CopyReceivedPayloads;
+        _copyReceivedPayloads = _config.ReceivedPayloadCopyEnabled;
         _isNatEnabled = _config.NatTraversal.Mode != NatTraversalMode.Disabled;
         _isAckBatchingEnabled = _config.Reliable.AckBatchingEnabled;
         _isSecurityEnabled = config.Security.Enabled;
@@ -347,7 +347,7 @@ internal sealed partial class IngressEngine
         _packetTransform = config.PacketTransform;
         _effectiveMaximumTransmissionUnit = config.MaximumTransmissionUnit - (_packetTransform?.ReservedBytes ?? 0);
         _effectiveMaximumOutOfOrderReliablePackets = SynapseConfig.ToEffectiveLimit(config.Security.MaximumOutOfOrderReliablePackets);
-        _effectiveMaximumReassembledPacketSize = SynapseConfig.ToEffectiveLimit(config.Security.MaximumReassembledPacketSize);
+        _effectiveMaximumReassembledPacketSize = SynapseConfig.ToEffectiveLimit(config.Security.MaximumReassembledPacketBytes);
         _effectiveMaximumConcurrentConnections = SynapseConfig.ToEffectiveLimit(config.MaximumConcurrentConnections);
         _effectiveMaximumReceivesPerPoll = SynapseConfig.ToEffectiveLimit(config.MaximumReceivesPerPoll);
         _handshakeChallengeThreshold = SynapseConfig.ToEffectiveLimit(config.Security.HandshakeChallengeThreshold);
@@ -403,7 +403,7 @@ internal sealed partial class IngressEngine
     /// <remarks>
     /// A reversed packet is handed to the packet handlers straight out of this buffer, which makes it exactly as stable
     /// across a <see cref="SynapseManager.PacketReceived"/> handler as <see cref="_receiveBuffer"/> is under
-    /// <see cref="SynapseConfig.CopyReceivedPayloads"/> being false.
+    /// <see cref="SynapseConfig.ReceivedPayloadCopyEnabled"/> being false.
     /// </remarks>
     private byte[]? _transformBuffer;
     /// <summary>
@@ -468,7 +468,7 @@ internal sealed partial class IngressEngine
         /* Only worth engaging where the managed receive allocates. On NET8 the SocketAddress overload already
          * costs nothing, so the syscall binding buys nothing and is left alone. */
 #if !NET8_0_OR_GREATER
-        _isNativeReceiveEnabled = _config.NativeReceiveEnabled && NativeSocket.IsSupported;
+        _isNativeReceiveEnabled = _config.NativeSocketEnabled && NativeSocket.IsSupported;
 #endif
         IsRunning = true;
     }
@@ -775,7 +775,7 @@ internal sealed partial class IngressEngine
         if (filterResult is FilterResult.Blacklisted)
         {
             // Blacklisted = REJECTION, not a per-packet violation. The peer is already known-bad.
-            ConnectionFailed?.Invoke(fromEndPoint, ConnectionRejectedReason.Blacklisted, ResolveFilterViolationDetails(filterResult));
+            ConnectionFailed?.Invoke(fromEndPoint, ConnectionFailedReason.Blacklisted, ResolveFilterViolationDetails(filterResult));
             return;
         }
 
@@ -908,9 +908,9 @@ internal sealed partial class IngressEngine
 
         if (typeByte > PacketHeader.HighestPacketTypeByte)
         {
-            /* AllowUnknownPackets value is not cached
+            /* UnknownPacketsEnabled value is not cached
              * because this condition is rare. */
-            if (!_config.Security.AllowUnknownPackets)
+            if (!_config.Security.UnknownPacketsEnabled)
             {
                 _telemetry.OnSecurityDroppedReceived();
 
@@ -1448,7 +1448,7 @@ internal sealed partial class IngressEngine
         if (_security.IsBlacklisted(signature))
         {
             // Blacklisted handshake = REJECTION, not violation.
-            ConnectionFailed?.Invoke(fromEndPoint, ConnectionRejectedReason.Blacklisted, null);
+            ConnectionFailed?.Invoke(fromEndPoint, ConnectionFailedReason.Blacklisted, null);
             return;
         }
 
@@ -1518,7 +1518,7 @@ internal sealed partial class IngressEngine
         // Connection cap: reject new peers when the engine is full.
         if (!hasConnection && _connections.Count >= _effectiveMaximumConcurrentConnections)
         {
-            ConnectionFailed?.Invoke(fromEndPoint, ConnectionRejectedReason.ServerFull, RejectionConnectionLimitReached);
+            ConnectionFailed?.Invoke(fromEndPoint, ConnectionFailedReason.ServerFull, RejectionConnectionLimitReached);
             return;
         }
 
@@ -1547,7 +1547,7 @@ internal sealed partial class IngressEngine
         if (!_seenHandshakes.TryAdd(replayKey, nowTicks))
         {
             // Exact same bytes received again - replay.
-            ConnectionFailed?.Invoke(fromEndPoint, ConnectionRejectedReason.SignatureRejected, RejectionHandshakeReplay);
+            ConnectionFailed?.Invoke(fromEndPoint, ConnectionFailedReason.SignatureRejected, RejectionHandshakeReplay);
             return;
         }
 
@@ -1555,7 +1555,7 @@ internal sealed partial class IngressEngine
 
         if (_config.Security.SignatureValidator is not null && !_config.Security.SignatureValidator.Validate(fromEndPoint, signature, handshakePayload))
         {
-            ConnectionFailed?.Invoke(fromEndPoint, ConnectionRejectedReason.SignatureRejected, RejectionValidatorRefused);
+            ConnectionFailed?.Invoke(fromEndPoint, ConnectionFailedReason.SignatureRejected, RejectionValidatorRefused);
             return;
         }
 

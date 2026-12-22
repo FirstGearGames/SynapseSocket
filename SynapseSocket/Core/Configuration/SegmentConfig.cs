@@ -1,3 +1,4 @@
+using System;
 namespace SynapseSocket.Core.Configuration;
 
 /// <summary>
@@ -34,14 +35,19 @@ public sealed class SegmentConfig
 
     /// <summary>
     /// How long (in milliseconds) an incomplete segment assembly is kept before being evicted.
-    /// Set to <see cref="DisabledAssemblyTimeout"/> (0) to disable eviction.
+    /// Set to <see cref="DisabledAssemblyTimeoutMilliseconds"/> (0) to disable eviction.
     /// </summary>
     public uint AssemblyTimeoutMilliseconds = 5000;
 
     /// <summary>
     /// Sentinel value: pass as <see cref="AssemblyTimeoutMilliseconds"/> to disable assembly timeout eviction.
     /// </summary>
-    public const uint DisabledAssemblyTimeout = 0;
+    public const uint DisabledAssemblyTimeoutMilliseconds = 0;
+    /// <summary>
+    /// The former name of <see cref="DisabledAssemblyTimeoutMilliseconds"/>.
+    /// </summary>
+    [Obsolete("DisabledAssemblyTimeout was renamed to DisabledAssemblyTimeoutMilliseconds; use DisabledAssemblyTimeoutMilliseconds instead.")]
+    public const uint DisabledAssemblyTimeout = DisabledAssemblyTimeoutMilliseconds;
 
     /// <summary>
     /// Sentinel value: pass as <see cref="MaximumSegments"/> to disable the segment count check, allowing up to the protocol maximum of 255 segments.

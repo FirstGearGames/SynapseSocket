@@ -79,11 +79,11 @@ public sealed class BeaconClient : IDisposable
     /// <summary>
     /// Creates a new client bound to <paramref name="synapseManager"/>'s UDP socket.
     /// Throws <see cref="InvalidOperationException"/> when <paramref name="synapseManager"/> has
-    /// <see cref="SynapseSocket.Core.Configuration.SecurityConfig.AllowUnknownPackets"/> set to false, because every beacon
+    /// <see cref="SynapseSocket.Core.Configuration.SecurityConfig.UnknownPacketsEnabled"/> set to false, because every beacon
     /// reply arrives as an unknown packet and the ingress path raises a violation instead of delivering it.
     /// </summary>
     /// <param name="synapseManager">
-    /// A running <see cref="SynapseManager"/> whose <see cref="SynapseSocket.Core.Configuration.SecurityConfig.AllowUnknownPackets"/>
+    /// A running <see cref="SynapseManager"/> whose <see cref="SynapseSocket.Core.Configuration.SecurityConfig.UnknownPacketsEnabled"/>
     /// is set to true. All beacon traffic is sent and received via this engine's socket.
     /// </param>
     /// <param name="config">Client configuration, including the rendezvous server endpoint.</param>
@@ -93,8 +93,8 @@ public sealed class BeaconClient : IDisposable
         _config = config ?? throw new ArgumentNullException(nameof(config));
         _serverEndPoint = config.ServerEndPoint;
 
-        if (!synapseManager.Config.Security.AllowUnknownPackets)
-            throw new InvalidOperationException($"{nameof(BeaconClient)} requires {nameof(SynapseSocket.Core.Configuration.SecurityConfig.AllowUnknownPackets)} = true on the {nameof(SynapseManager)}.");
+        if (!synapseManager.Config.Security.UnknownPacketsEnabled)
+            throw new InvalidOperationException($"{nameof(BeaconClient)} requires {nameof(SynapseSocket.Core.Configuration.SecurityConfig.UnknownPacketsEnabled)} = true on the {nameof(SynapseManager)}.");
 
         _synapse.UnknownPacketReceived += OnUnknownPacketReceived;
     }

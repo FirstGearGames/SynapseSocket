@@ -98,7 +98,7 @@ public sealed partial class SynapseManager : IDisposable
     /// <summary>
     /// Raised when the ingress path receives a datagram whose leading type byte is not a recognised
     /// Synapse <see cref="SynapseSocket.Packets.PacketType"/> and
-    /// <see cref="SynapseSocket.Core.Configuration.SecurityConfig.AllowUnknownPackets"/> is true.
+    /// <see cref="SynapseSocket.Core.Configuration.SecurityConfig.UnknownPacketsEnabled"/> is true.
     /// Enables external protocols (e.g. a rendezvous/beacon client) to piggyback on the UDP socket
     /// so the NAT mapping opened by talking to the external service is the same mapping used for P2P traffic.
     /// <para>
@@ -303,8 +303,8 @@ public sealed partial class SynapseManager : IDisposable
 
         uint reservedBytes = Config.PacketTransform?.ReservedBytes ?? 0;
 
-        if (reservedBytes + PacketHeader.MaxHeaderSize >= Config.MaximumTransmissionUnit)
-            throw new ArgumentOutOfRangeException(nameof(config), $"PacketTransform.ReservedBytes ({reservedBytes}) leaves no room under MaximumTransmissionUnit ({Config.MaximumTransmissionUnit}) for a packet header ({PacketHeader.MaxHeaderSize} bytes).");
+        if (reservedBytes + PacketHeader.MaximumHeaderSize >= Config.MaximumTransmissionUnit)
+            throw new ArgumentOutOfRangeException(nameof(config), $"PacketTransform.ReservedBytes ({reservedBytes}) leaves no room under MaximumTransmissionUnit ({Config.MaximumTransmissionUnit}) for a packet header ({PacketHeader.MaximumHeaderSize} bytes).");
 
         MaximumTransmissionUnit = Config.MaximumTransmissionUnit - reservedBytes;
 
@@ -312,7 +312,7 @@ public sealed partial class SynapseManager : IDisposable
         Security = new(signatureProvider, Config.Security.MaximumPacketsPerSecond, Config.Security.MaximumBytesPerSecond, Config.MaximumPacketSize, Config.Security.Enabled,
             Config.Security.ViolationsBeforeBlacklist, Config.Security.ViolationWindowMilliseconds, Config.Security.BlacklistDurationMilliseconds);
         Connections = new();
-        Telemetry = new(Config.EnableTelemetry);
+        Telemetry = new(Config.TelemetryEnabled);
         _latencySimulator = new(Config.LatencySimulator);
         _latencySimulator.SendFailed += OnUnhandledException;
         _isSegmentingEnabled = Config.Segment.ReliableEnabled || Config.Segment.UnreliableMode != UnreliableSegmentMode.Disabled;
@@ -335,7 +335,7 @@ public sealed partial class SynapseManager : IDisposable
         /* Value is unset if segmenting is not enabled or if
          * a timeout is unset. */
         uint segmentAssemblyTimeoutMilliseconds = config.Segment.AssemblyTimeoutMilliseconds;
-        _segmentAssemblyTimeoutTicks = _isSegmentingEnabled && segmentAssemblyTimeoutMilliseconds != SegmentConfig.DisabledAssemblyTimeout ? TimeSpan.FromMilliseconds(segmentAssemblyTimeoutMilliseconds).Ticks : UnsetSegmentAssemblyTimeoutTicks;
+        _segmentAssemblyTimeoutTicks = _isSegmentingEnabled && segmentAssemblyTimeoutMilliseconds != SegmentConfig.DisabledAssemblyTimeoutMilliseconds ? TimeSpan.FromMilliseconds(segmentAssemblyTimeoutMilliseconds).Ticks : UnsetSegmentAssemblyTimeoutTicks;
         _maximumPacketsPerSecond = Config.Security.MaximumPacketsPerSecond;
         _maximumBytesPerSecond = Config.Security.MaximumBytesPerSecond;
     }
@@ -405,7 +405,7 @@ public sealed partial class SynapseManager : IDisposable
             {
                 // The socket was constructed before the failure, so its OS handle is live until disposed.
                 socket?.Dispose();
-                RaiseConnectionFailed(bindEndPoint, ConnectionRejectedReason.BindFailed, socketException.Message);
+                RaiseConnectionFailed(bindEndPoint, ConnectionFailedReason.BindFailed, socketException.Message);
 
                 continue;
             }
@@ -541,7 +541,7 @@ public sealed partial class SynapseManager : IDisposable
 
         if (Security.IsBlacklisted(signature))
         {
-            RaiseConnectionFailed(endPoint, ConnectionRejectedReason.Blacklisted, null);
+            RaiseConnectionFailed(endPoint, ConnectionFailedReason.Blacklisted, null);
             throw new InvalidOperationException("Remote endpoint is blacklisted.");
         }
 
@@ -600,7 +600,7 @@ public sealed partial class SynapseManager : IDisposable
     /// </para>
     /// <para>
     /// A lookup that fails, finds no address, or outlasts <see cref="ConnectionConfig.HostResolveTimeoutSeconds"/> raises
-    /// <see cref="ConnectionFailed"/> with <see cref="ConnectionRejectedReason.HostResolutionFailed"/> and a message naming the host and
+    /// <see cref="ConnectionFailed"/> with <see cref="ConnectionFailedReason.HostResolutionFailed"/> and a message naming the host and
     /// the cause, from <see cref="Poll"/>. A malformed call raises the same event and then throws <see cref="ArgumentException"/>: a port
     /// outside 1 to 65535, a <see langword="null"/> port with a <paramref name="host"/> not in <c>host:port</c> form, or an empty or
     /// over-long host name.
@@ -620,7 +620,7 @@ public sealed partial class SynapseManager : IDisposable
             if (!TryParseHostAndPort(host, out string parsedHost, out resolvedPort))
             {
                 string message = $"'{host}' is not in host:port form, which a null port requires. Wrap an IPv6 address in square brackets, such as [::1]:7777, and use a port from 1 to 65535.";
-                RaiseConnectionFailed(null, ConnectionRejectedReason.HostResolutionFailed, message);
+                RaiseConnectionFailed(null, ConnectionFailedReason.HostResolutionFailed, message);
 
                 throw new ArgumentException(message, nameof(host));
             }
@@ -634,7 +634,7 @@ public sealed partial class SynapseManager : IDisposable
             if (resolvedPort < 1 || resolvedPort > ushort.MaxValue)
             {
                 string message = $"Port [{resolvedPort}] for '{host}' is outside 1 to 65535.";
-                RaiseConnectionFailed(null, ConnectionRejectedReason.HostResolutionFailed, message);
+                RaiseConnectionFailed(null, ConnectionFailedReason.HostResolutionFailed, message);
 
                 throw new ArgumentException(message, nameof(port));
             }
@@ -669,7 +669,7 @@ public sealed partial class SynapseManager : IDisposable
     /// <param name="synapseConnection">The connection to send on.</param>
     /// <param name="payload">The application payload.</param>
     /// <param name="isReliable">True to send on the reliable channel.</param>
-    /// <returns><see cref="SendResult.Sent"/> when every datagram is on the wire, <see cref="SendResult.Queued"/> when at least one waits in the send queue, or <see cref="SendResult.Dropped"/> when the full queue refused the payload or a reliable payload found <see cref="ReliableConfig.MaximumPending"/> messages already awaiting acknowledgement. Never <see cref="SendResult.Queued"/> while the throttle is disabled.</returns>
+    /// <returns><see cref="SendResult.Sent"/> when every datagram is on the wire, <see cref="SendResult.Queued"/> when at least one waits in the send queue, or <see cref="SendResult.Dropped"/> when the full queue refused the payload or a reliable payload found <see cref="ReliableConfig.MaximumPendingPackets"/> messages already awaiting acknowledgement. Never <see cref="SendResult.Queued"/> while the throttle is disabled.</returns>
     public SendResult Send(SynapseConnection synapseConnection, ArraySegment<byte> payload, bool isReliable)
     {
         EnsureRunning();
@@ -863,10 +863,10 @@ public sealed partial class SynapseManager : IDisposable
                 default: // ViolationAction.KickAndBlacklist
                     /* The kick is immediate; the ban is not. A single datagram carries an attacker-chosen source
                      * address, so banning on one violation lets a forged packet lock out an arbitrary endpoint.
-                     * RegisterViolation blacklists only once the signature crosses SecurityConfig's threshold,
+                     * RecordViolation blacklists only once the signature crosses SecurityConfig's threshold,
                      * and the resulting entry expires. */
                     if (signature != SecurityProvider.UnsetSignature)
-                        Security.RegisterViolation(signature);
+                        Security.RecordViolation(signature);
 
                     DisconnectAndBlacklist(endPoint, canBlacklist: false);
                     return;
@@ -1097,7 +1097,7 @@ public sealed partial class SynapseManager : IDisposable
     /// <param name="isPayloadRented">
     /// True when <paramref name="payload"/> is a per-delivery rental this method owns and must return. False when the
     /// buffer is the ingress engine's own receive buffer, delivered zero-copy under
-    /// <see cref="Configuration.SynapseConfig.CopyReceivedPayloads"/>. Returning that one would put the engine's live
+    /// <see cref="Configuration.SynapseConfig.ReceivedPayloadCopyEnabled"/>. Returning that one would put the engine's live
     /// buffer back in the pool for a second owner to rent, and the engine would return it once more at shutdown.
     /// </param>
     private void OnPayloadDelivered(SynapseConnection synapseConnection, ArraySegment<byte> payload, bool isReliable, bool isPayloadRented)
@@ -1201,9 +1201,9 @@ public sealed partial class SynapseManager : IDisposable
     /// <summary>
     /// Raises <see cref="ConnectionFailed"/> via a pooled <see cref="ConnectionFailedEventArgs"/>.
     /// </summary>
-    private void RaiseConnectionFailed(IPEndPoint? endPoint, ConnectionRejectedReason connectionRejectedReason, string? message)
+    private void RaiseConnectionFailed(IPEndPoint? endPoint, ConnectionFailedReason connectionFailedReason, string? message)
     {
-        ConnectionFailedEventArgs connectionFailedEventArgs = new(endPoint, connectionRejectedReason, message);
+        ConnectionFailedEventArgs connectionFailedEventArgs = new(endPoint, connectionFailedReason, message);
 
         try
         {

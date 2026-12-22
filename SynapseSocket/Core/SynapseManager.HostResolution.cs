@@ -35,7 +35,7 @@ public sealed partial class SynapseManager
         }
         catch (Exception exception) when (exception is SocketException or ArgumentException)
         {
-            RaiseConnectionFailed(null, ConnectionRejectedReason.HostResolutionFailed, $"DNS lookup for '{hostName}' failed: {exception.Message}");
+            RaiseConnectionFailed(null, ConnectionFailedReason.HostResolutionFailed, $"DNS lookup for '{hostName}' failed: {exception.Message}");
 
             throw;
         }
@@ -46,7 +46,7 @@ public sealed partial class SynapseManager
 
     /// <summary>
     /// Connects every lookup that has resolved, and raises <see cref="ConnectionFailed"/> with
-    /// <see cref="ConnectionRejectedReason.HostResolutionFailed"/> for each that failed, found no address, or ran out of time.
+    /// <see cref="ConnectionFailedReason.HostResolutionFailed"/> for each that failed, found no address, or ran out of time.
     /// </summary>
     /// <param name="nowTicks">The current <see cref="Clock"/> tick.</param>
     private void AdvanceHostResolutions(long nowTicks)
@@ -72,7 +72,7 @@ public sealed partial class SynapseManager
             _hostResolutions.RemoveAt(i);
 
             if (failureMessage is not null)
-                RaiseConnectionFailed(null, ConnectionRejectedReason.HostResolutionFailed, failureMessage);
+                RaiseConnectionFailed(null, ConnectionFailedReason.HostResolutionFailed, failureMessage);
             else
                 ConnectResolvedHost(hostResolution, nowTicks);
 

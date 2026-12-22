@@ -80,7 +80,7 @@ public class SegmentationTests
             c.MaximumTransmissionUnit = 200;
             c.Segment.MaximumSegments = 64;
             // 5 * 200 = 1000 > 500, so a packet claiming segmentCount=5 is rejected
-            c.Security.MaximumReassembledPacketSize = 500;
+            c.Security.MaximumReassembledPacketBytes = 500;
         }));
 
         TestHarness.EventRecorder eventRecorder = new();
@@ -98,12 +98,12 @@ public class SegmentationTests
         // Craft a raw segmented packet:
         // PacketType.Segmented = 6 = 0x06
         // Header: [type=0x06, segmentId_lo=0x01, segmentId_hi=0x00, segmentIndex=0x00, segmentCount=0x05]
-        // segmentCount=5, MTU=200 => 5*200=1000 > MaximumReassembledPacketSize=500 => blacklist
+        // segmentCount=5, MTU=200 => 5*200=1000 > MaximumReassembledPacketBytes=500 => blacklist
         byte[] segmentedPacket = [0x06, 0x01, 0x00, 0x00, 0x05, 0xAA, 0xBB, 0xCC];
         socket.SendTo(segmentedPacket, serverEndPoint);
 
         Assert.True(TestHarness.PumpUntil(
                 () => eventRecorder.ViolationReasons.Contains(ViolationReason.Oversized), 3000, server),
-            "expected an Oversized violation for a segment assembly exceeding MaximumReassembledPacketSize");
+            "expected an Oversized violation for a segment assembly exceeding MaximumReassembledPacketBytes");
     }
 }

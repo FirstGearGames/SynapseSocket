@@ -75,7 +75,7 @@ when an unmerged branch (`claude/busy-jang-cec99e`) turned out to have avoided c
 | F8 | Medium | `BeaconServer` listens on IPv4 only (`new UdpClient(port)`), so it never answers a client pointed at an IPv6 address | `BeaconServer` constructor | majority |
 | F9 | Medium | Nothing guards the `UnhandledException` handler, so an exception it throws escapes `Poll` and skips the rest of that poll. The reliable-resend path, the latency-simulator release and applying a violation's action swallow exceptions without reporting them at all | `SynapseManager.cs` (`Poll`, `OnPayloadDelivered`), `SynapseManager.Maintenance.cs` resend loop, `LatencySimulator.cs` | majority |
 | F10 | Low | `ViolationEventArgs.Action` is a settable public field on a struct passed by value, and its XML doc tells handlers to "downgrade" it. Assigning it has no effect: only the handler's return value is used | `ViolationEventArgs.cs`, `SynapseManager.HandleViolation` | read |
-| F11 | Low | `ConnectionRejectedReason.Timeout` is never raised; timeouts arrive as `ConnectionClosed` plus a `Timeout` violation | `ConnectionRejectedReason.cs` | read |
+| F11 | Low | `ConnectionFailedReason.Timeout` is never raised; timeouts arrive as `ConnectionClosed` plus a `Timeout` violation | `ConnectionFailedReason.cs` | read |
 | F12 | Low | The `SegmentConfig.ReliableEnabled` XML doc says oversized reliable sends throw when it is false. They throw only when `UnreliableMode` is also `Disabled`; otherwise they still go out as reliable segments | `SegmentConfig.cs`, `SynapseManager.Send` | read |
 | F13 | Low | The `ConnectionConfig.HandshakeMaximumAttempts` XML doc says "including the first". It counts retries only, so the default of 10 sends 11 handshakes | `ConnectionConfig.cs`, `SynapseManager.Maintenance.RetryPendingHandshake` | read |
 | F14 | Low | The concurrent-assembly cap raises `Malformed` with the detail string for a different failure ("Segment resent with mismatched segment count or reliability flag") | `IngressEngine.cs:880`, `:901` | read |
@@ -142,7 +142,7 @@ Corrected severity counts: **3 critical** (C1, C3, C4), 13 high, 23 medium, 15 l
 - **LOW** — correctness/efficiency issue with minor practical impact.
 - **INFO** — observation, stale documentation, or dead code.
 
-Throughout: **"default config"** means stock `SynapseConfig` — MTU 1200, `MaximumPacketSize` 1400, `Security.Enabled = true`, `MaximumPacketsPerSecond` 500, `MaximumBytesPerSecond` 2 MiB, `MaximumConcurrentConnections` 0 (**unlimited**), `MaximumReassembledPacketSize` 0 (**disabled**), `MaximumSegments` 0 (**→ 255**), timeout 15 s, keep-alive 5 s.
+Throughout: **"default config"** means stock `SynapseConfig` — MTU 1200, `MaximumPacketSize` 1400, `Security.Enabled = true`, `MaximumPacketsPerSecond` 500, `MaximumBytesPerSecond` 2 MiB, `MaximumConcurrentConnections` 0 (**unlimited**), `MaximumReassembledPacketBytes` 0 (**disabled**), `MaximumSegments` 0 (**→ 255**), timeout 15 s, keep-alive 5 s.
 
 ---
 
@@ -313,7 +313,7 @@ The `packetLength <= 0` guard in `SecurityProvider` (`:105`, `:142`) does not he
 Side B already considers itself `Connected` and starts sending data. Every one of B's datagrams stamps `LastReceivedTicks` with **no `ConnectionState` guard**, so A's timeout check never fires. `PerformKeepAlive` only short-circuits on `State == Disconnected`, so A keeps emitting keep-alives from a `Pending` connection — which refreshes B's `LastReceivedTicks` and stops B timing out too. **Both sides are pinned indefinitely.**
 
 **Impact:**
-A permanently split-brain session that never self-heals and never times out on either side. A's application never receives `ConnectionEstablished`, yet its `PacketReceived` handler *is* invoked with a connection whose `State` is `Pending`, so any host logic keyed on the established event never runs. A's reliable channel is dead: `RetransmitReliable` requires `State == Connected`, so reliable sends accumulate un-retransmitted until `MaximumPending` (256), after which `Send` throws `InvalidOperationException` on every call forever, with 256 `ArrayPool` rentals pinned.
+A permanently split-brain session that never self-heals and never times out on either side. A's application never receives `ConnectionEstablished`, yet its `PacketReceived` handler *is* invoked with a connection whose `State` is `Pending`, so any host logic keyed on the established event never runs. A's reliable channel is dead: `RetransmitReliable` requires `State == Connected`, so reliable sends accumulate un-retransmitted until `MaximumPendingPackets` (256), after which `Send` throws `InvalidOperationException` on every call forever, with 256 `ArrayPool` rentals pinned.
 
 Also reachable deliberately: an off-path spoofer sending one 1-byte `0x00` datagram from B's address every <15 s.
 
@@ -496,7 +496,7 @@ Two problems:
 if (_isSecurityEnabled && segmentCount * _effectiveMaximumTransmissionUnit > _effectiveMaximumReassembledPacketSize)
 ```
 
-`MaximumReassembledPacketSize` defaults to `0` → converted to `uint.MaxValue`, so **this check never fires under stock configuration**. When it *is* enabled, the bound is computed from `MaximumTransmissionUnit` (1200) but the per-segment length actually accepted is bounded by `MaximumPacketSize` (1400) — and by nothing at all when security is disabled. A peer can therefore declare a segment count that passes the precheck while sending segments larger than the MTU, so the assembled payload exceeds the configured cap. `SegmentAssembly.Add` copies `segmentData.Length` with no MTU check of its own.
+`MaximumReassembledPacketBytes` defaults to `0` → converted to `uint.MaxValue`, so **this check never fires under stock configuration**. When it *is* enabled, the bound is computed from `MaximumTransmissionUnit` (1200) but the per-segment length actually accepted is bounded by `MaximumPacketSize` (1400) — and by nothing at all when security is disabled. A peer can therefore declare a segment count that passes the precheck while sending segments larger than the MTU, so the assembled payload exceeds the configured cap. `SegmentAssembly.Add` copies `segmentData.Length` with no MTU check of its own.
 
 `segmentCount * _effectiveMaximumTransmissionUnit` is also `byte * uint` in unchecked `uint` arithmetic; a misconfigured MTU above ~16.8 M would wrap.
 
@@ -609,7 +609,7 @@ The same one-packet outcome is reachable via a malformed header, an unknown pack
 **File:** `SynapseBeacon/Client/BeaconClient.cs:179`
 **Severity:** HIGH
 
-The client accepts `PeerReady` (and other beacon replies) based only on the UDP source address matching the configured server endpoint. Because `Security.AllowUnknownPackets` must be enabled for the beacon to piggyback on the Synapse socket, these datagrams reach the client's handler ahead of any Synapse validation. A forged `PeerReady` redirects the joiner's hole-punch and subsequent `Connect` at an attacker-chosen endpoint.
+The client accepts `PeerReady` (and other beacon replies) based only on the UDP source address matching the configured server endpoint. Because `Security.UnknownPacketsEnabled` must be enabled for the beacon to piggyback on the Synapse socket, these datagrams reach the client's handler ahead of any Synapse validation. A forged `PeerReady` redirects the joiner's hole-punch and subsequent `Connect` at an attacker-chosen endpoint.
 
 **Suggested fix:** authenticate beacon replies — at minimum, bind them to a client-generated nonce sent in the corresponding request, so an off-path attacker cannot produce a valid reply.
 
@@ -866,7 +866,7 @@ If `sender(...)` throws mid-drain, the exception escapes `Flush` before the trai
 synapseConnection.PendingReliableQueue[sequence] = pendingReliable;
 ```
 
-An indexer assignment silently replaces any existing entry for that sequence, orphaning its backing array, its pooled list, and the `PendingReliable` object. Reachable when `NextOutgoingSequence` wraps the 16-bit space while an old entry is still pending — a long-lived session with one stuck packet. `MaximumPending` (256) bounds the queue but does not prevent the collision.
+An indexer assignment silently replaces any existing entry for that sequence, orphaning its backing array, its pooled list, and the `PendingReliable` object. Reachable when `NextOutgoingSequence` wraps the 16-bit space while an old entry is still pending — a long-lived session with one stuck packet. `MaximumPendingPackets` (256) bounds the queue but does not prevent the collision.
 
 **Suggested fix:** use `Add` and treat a collision as a hard error, or release the displaced entry explicitly.
 

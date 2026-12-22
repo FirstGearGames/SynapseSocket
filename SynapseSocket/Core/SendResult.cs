@@ -19,7 +19,7 @@ public enum SendResult : byte
     /// <summary>
     /// Nothing of the payload was sent: the connection's send queue was full and
     /// <see cref="Configuration.SendThrottleConfig.QueueFullAction"/> is <see cref="Configuration.SendQueueFullAction.DropNewest"/>, or
-    /// the payload was reliable and <see cref="Configuration.ReliableConfig.MaximumPending"/> reliable messages already await
+    /// the payload was reliable and <see cref="Configuration.ReliableConfig.MaximumPendingPackets"/> reliable messages already await
     /// acknowledgement.
     /// </summary>
     Dropped

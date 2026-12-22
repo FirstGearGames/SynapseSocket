@@ -63,7 +63,7 @@ public sealed class ConnectionStressTests
             clients[i] = new(TestHarness.ClientConfig(c =>
             {
                 if (reliable)
-                    c.Reliable.MaximumPending = RapidSendsPerClient * 2;
+                    c.Reliable.MaximumPendingPackets = RapidSendsPerClient * 2;
             }));
         }
 

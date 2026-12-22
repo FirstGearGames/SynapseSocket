@@ -36,7 +36,7 @@ public sealed class SecurityProvider
     /// </summary>
     private readonly long _violationWindowTicks;
     /// <summary>
-    /// Lifetime in ticks applied to blacklist entries added by <see cref="RegisterViolation"/>, or
+    /// Lifetime in ticks applied to blacklist entries added by <see cref="RecordViolation"/>, or
     /// <see cref="PermanentExpiryTicks"/> when entries should never expire.
     /// </summary>
     private readonly long _blacklistDurationTicks;
@@ -142,7 +142,7 @@ public sealed class SecurityProvider
     }
 
     /// <summary>
-    /// Adds a signature to the blacklist permanently. Prefer <see cref="RegisterViolation"/> for entries driven by
+    /// Adds a signature to the blacklist permanently. Prefer <see cref="RecordViolation"/> for entries driven by
     /// observed traffic; this overload is for callers that have out-of-band grounds to ban a peer outright.
     /// </summary>
     /// <param name="signature">The peer signature to blacklist.</param>
@@ -158,7 +158,7 @@ public sealed class SecurityProvider
     /// </summary>
     /// <param name="signature">The peer signature that violated.</param>
     /// <returns>True when this violation pushed the signature over the threshold and it is now blacklisted.</returns>
-    public bool RegisterViolation(ulong signature)
+    public bool RecordViolation(ulong signature)
     {
         if (signature == UnsetSignature)
             return false;
@@ -187,6 +187,12 @@ public sealed class SecurityProvider
 
         return true;
     }
+
+    /// <summary>
+    /// The former name of <see cref="RecordViolation"/>.
+    /// </summary>
+    [Obsolete("RegisterViolation was renamed to RecordViolation; use RecordViolation instead.")]
+    public bool RegisterViolation(ulong signature) => RecordViolation(signature);
 
     /// <summary>
     /// Removes a signature from the blacklist.
