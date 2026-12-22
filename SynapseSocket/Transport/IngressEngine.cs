@@ -145,7 +145,7 @@ internal sealed partial class IngressEngine
     /// <summary>
     /// True when received payloads are copied before being dispatched to event handlers.
     /// </summary>
-    private readonly bool _copyReceivedPayloads;
+    private readonly bool _isReceivedPayloadCopyEnabled;
     /// <summary>
     /// Keyed HMAC signing NAT challenge tokens. The key is generated once at construction and never transmitted.
     /// </summary>
@@ -339,7 +339,7 @@ internal sealed partial class IngressEngine
         _sender = sender;
         _telemetry = telemetry;
 
-        _copyReceivedPayloads = _config.ReceivedPayloadCopyEnabled;
+        _isReceivedPayloadCopyEnabled = _config.ReceivedPayloadCopyEnabled;
         _isNatEnabled = _config.NatTraversal.Mode != NatTraversalMode.Disabled;
         _isAckBatchingEnabled = _config.Reliable.AckBatchingEnabled;
         _isSecurityEnabled = config.Security.Enabled;
@@ -885,7 +885,7 @@ internal sealed partial class IngressEngine
 
             int fastPayloadLength = length - PacketHeader.TypeSize;
 
-            if (!_copyReceivedPayloads)
+            if (!_isReceivedPayloadCopyEnabled)
             {
                 /* Zero-copy: the segment points straight into this engine's receive buffer, which is rented once in
                  * Start and reused for every datagram. Ownership stays here, so the delivery is flagged unrented and
@@ -1695,13 +1695,13 @@ internal sealed partial class IngressEngine
     /// <param name="dictionary">The dictionary to prune.</param>
     /// <param name="nowTicks">Current timestamp in <see cref="DateTime.Ticks"/>.</param>
     /// <param name="staleTicks">Age threshold in ticks; entries older than this are removed.</param>
-    private static void RemoveExpiredEntries<TKey>(ConcurrentDictionary<TKey, long> dictionary, long nowTicks, long staleTicks) where TKey : notnull
+    private static void RemoveExpiredEntries<T0>(ConcurrentDictionary<T0, long> dictionary, long nowTicks, long staleTicks) where T0 : notnull
     {
         // Enumerating a ConcurrentDictionary allocates its enumerator, and in steady state these caches are empty: nothing to expire, nothing to allocate.
         if (dictionary.IsEmpty)
             return;
 
-        foreach (KeyValuePair<TKey, long> entry in dictionary)
+        foreach (KeyValuePair<T0, long> entry in dictionary)
         {
             if (nowTicks - entry.Value > staleTicks)
                 dictionary.TryRemove(entry.Key, out _);

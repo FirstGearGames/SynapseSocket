@@ -25,7 +25,7 @@ public sealed partial class SynapseManager
     /// <param name="hostName">The host name to resolve.</param>
     /// <param name="port">The port to connect on.</param>
     /// <remarks>An empty or over-long name is refused by the runtime before any lookup starts, and that refusal is raised and rethrown here.</remarks>
-    private void BeginHostResolution(string hostName, int port)
+    private void StartHostResolution(string hostName, int port)
     {
         Task<IPAddress[]> lookup;
 

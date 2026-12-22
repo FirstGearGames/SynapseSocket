@@ -646,7 +646,7 @@ public sealed partial class SynapseManager : IDisposable
         if (IPAddress.TryParse(host, out IPAddress? address) || Config.HostAddressCache.TryGet(host, Clock.Ticks, out address))
             return Connect(new IPEndPoint(address, resolvedPort));
 
-        BeginHostResolution(host, resolvedPort);
+        StartHostResolution(host, resolvedPort);
 
         return null;
     }

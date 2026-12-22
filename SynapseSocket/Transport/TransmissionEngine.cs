@@ -122,7 +122,7 @@ public sealed partial class TransmissionEngine
     /// <summary>
     /// True when this engine sends through the native binding.
     /// </summary>
-    private readonly bool _useNativeSend;
+    private readonly bool _isNativeSendEnabled;
 #endif
 
     /// <summary>
@@ -160,7 +160,7 @@ public sealed partial class TransmissionEngine
 
 #if !NET8_0_OR_GREATER
         // net8.0 has no native send path to select: its SocketAddress SendTo overload already allocates nothing.
-        _useNativeSend = config.NativeSocketEnabled && NativeSocket.IsSupported;
+        _isNativeSendEnabled = config.NativeSocketEnabled && NativeSocket.IsSupported;
 #endif
     }
 
@@ -759,7 +759,7 @@ public sealed partial class TransmissionEngine
 
         int bytesSent = socket.SendTo(segment.AsSpan(), SocketFlags.None, serializedTarget);
 #else
-        if (_useNativeSend && segment.Array is not null)
+        if (_isNativeSendEnabled && segment.Array is not null)
         {
             if (!_nativeSendTargets.TryGetValue(target, out NativeSendTarget nativeTarget))
             {
