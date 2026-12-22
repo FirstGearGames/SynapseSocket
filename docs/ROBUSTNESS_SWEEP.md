@@ -943,7 +943,7 @@ Recording the negative results, because several are things a reviewer would reas
 | Checked | Result |
 |---|---|
 | `SegmentAssembly.Initialize` seeing stale slots from a pooled list | **Sound.** `ListPool.Return` calls `value.Clear()`, so `Rent()` always yields an empty list and the fill loop always starts at 0. No cross-connection data disclosure. |
-| Evicting an incomplete assembly throwing on unreceived slots | **Sound.** `PoolArrayIntoShared` null-checks `arraySegment.Array`. |
+| Evicting an incomplete assembly throwing on unreceived slots | **Sound.** `ReturnToTrackedArrayPool` null-checks `arraySegment.Array`. |
 | Event args allocating per event | **Sound.** `PacketReceivedEventArgs`, `ConnectionEventArgs`, `ViolationEventArgs`, `PacketSentEventArgs` are all `struct` — no allocation. (Their XML comments describing them as "pooled" are stale; the behaviour is correct.) |
 | `PacketHeader.Read` bounds checking | **Sound.** Every variant length-checks before reading, for all packet types including both segmented forms. Only the *signalling* (throwing) is a problem — see H12. The layout comment at `PacketHeader.cs:11` describes offsets that are wrong for `PacketType.Segmented`, but `Read` and `Write` agree with each other. |
 | Double-return of the per-segment reassembly buffer | **Sound.** Returned exactly once on all four branches (complete, incomplete, protocol violation, early reject). |

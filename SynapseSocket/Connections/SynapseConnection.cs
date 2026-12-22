@@ -287,7 +287,7 @@ public sealed partial class SynapseConnection : IPoolResettable
         PendingReliableQueue.Clear();
 
         foreach (ArraySegment<byte> reorderSegment in ReorderBuffer.Values)
-            reorderSegment.PoolArrayIntoShared();
+            reorderSegment.ReturnToTrackedArrayPool();
 
         ReorderBuffer.Clear();
         ReorderBufferByteCount = 0;
