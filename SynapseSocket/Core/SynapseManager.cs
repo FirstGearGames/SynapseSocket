@@ -88,12 +88,13 @@ public sealed partial class SynapseManager : IDisposable
     /// </remarks>
     public event ViolationObservedHandler? ViolationObserved;
     /// <summary>
-    /// Raised when an unexpected exception escapes the engine's own work during <see cref="Poll"/>, or escapes one of
-    /// the application's event handlers that the engine invokes.
-    /// Subscribe to route engine errors into your logging system (e.g., Unity's Debug.LogException).
-    /// The poll continues after the handler returns; a single failure does not abort the rest of the frame.
-    /// If no handler is subscribed the exception is silently discarded.
+    /// Reports unexpected errors during <see cref="Poll"/> and exceptions from handlers such as <see cref="PacketReceived"/>.
     /// </summary>
+    /// <remarks>
+    /// Exceptions from <see cref="ConnectionEstablished"/>, <see cref="ConnectionClosed"/>, <see cref="ConnectionReleased"/>,
+    /// <see cref="ConnectionFailed"/> and <see cref="PacketSent"/> end that notification silently. Transport processing
+    /// continues, including any pending connection cleanup. Handlers that need diagnostics should log their own failures.
+    /// </remarks>
     public event UnhandledExceptionHandler? UnhandledException;
     /// <summary>
     /// Raised when the ingress path receives a datagram whose leading type byte is not a recognised
@@ -1112,7 +1113,7 @@ public sealed partial class SynapseManager : IDisposable
         {
             /* One bad subscriber must not abort the drain. DeliverOrdered can be mid-way through releasing a
              * batch out of the reorder buffer; letting the exception escape drops every remaining payload and
-             * strands its pooled buffer. Every other event raise on this class already swallows this way. */
+             * strands its pooled buffer. */
             UnhandledException?.Invoke(listenerException);
         }
         finally
@@ -1123,7 +1124,7 @@ public sealed partial class SynapseManager : IDisposable
     }
 
     /// <summary>
-    /// Ingress callback: raises <see cref="ConnectionEstablished"/> via a pooled <see cref="ConnectionEventArgs"/>.
+    /// Ingress callback: raises <see cref="ConnectionEstablished"/> with the affected connection.
     /// </summary>
     private void OnConnectionEstablishedInternal(SynapseConnection synapseConnection)
     {
@@ -1133,7 +1134,10 @@ public sealed partial class SynapseManager : IDisposable
         {
             ConnectionEstablished?.Invoke(connectionEventArgs);
         }
-        catch { }
+        catch
+        {
+            // Keep the established session alive if its notification fails.
+        }
     }
 
     /// <summary>
@@ -1149,7 +1153,10 @@ public sealed partial class SynapseManager : IDisposable
         {
             ConnectionClosed?.Invoke(connectionEventArgs);
         }
-        catch { }
+        catch
+        {
+            // Continue to release the previous session before the reconnect proceeds.
+        }
 
         // A handler that disconnected the connection, or stopped the engine, above has queued it for release instead, and that release raises the event.
         if (!synapseConnection.IsTornDown)
@@ -1157,7 +1164,7 @@ public sealed partial class SynapseManager : IDisposable
     }
 
     /// <summary>
-    /// Raises <see cref="PacketSent"/> via a pooled <see cref="PacketSentEventArgs"/>.
+    /// Raises <see cref="PacketSent"/> with the transmitted payload.
     /// </summary>
     private void RaisePacketSent(IPEndPoint endPoint, ArraySegment<byte> payload, bool isReliable)
     {
@@ -1167,11 +1174,14 @@ public sealed partial class SynapseManager : IDisposable
         {
             PacketSent?.Invoke(packetSentEventArgs);
         }
-        catch { }
+        catch
+        {
+            // The send has already been accepted. A notification failure must not trigger a retry.
+        }
     }
 
     /// <summary>
-    /// Raises <see cref="ConnectionClosed"/> via a pooled <see cref="ConnectionEventArgs"/>.
+    /// Raises <see cref="ConnectionClosed"/> with the affected connection.
     /// </summary>
     private void RaiseConnectionClosed(SynapseConnection synapseConnection)
     {
@@ -1181,7 +1191,10 @@ public sealed partial class SynapseManager : IDisposable
         {
             ConnectionClosed?.Invoke(connectionEventArgs);
         }
-        catch { }
+        catch
+        {
+            // Continue teardown so the connection and its buffers can be released.
+        }
     }
 
     /// <summary>
@@ -1195,11 +1208,14 @@ public sealed partial class SynapseManager : IDisposable
         {
             ConnectionReleased?.Invoke(connectionEventArgs);
         }
-        catch { }
+        catch
+        {
+            // Allow the caller to recycle the connection even if a subscriber throws.
+        }
     }
 
     /// <summary>
-    /// Raises <see cref="ConnectionFailed"/> via a pooled <see cref="ConnectionFailedEventArgs"/>.
+    /// Raises <see cref="ConnectionFailed"/> with the reason for the failure.
     /// </summary>
     private void RaiseConnectionFailed(IPEndPoint? endPoint, ConnectionFailedReason connectionFailedReason, string? message)
     {
@@ -1209,7 +1225,10 @@ public sealed partial class SynapseManager : IDisposable
         {
             ConnectionFailed?.Invoke(connectionFailedEventArgs);
         }
-        catch { }
+        catch
+        {
+            // Preserve the original connection failure even if its notification throws.
+        }
     }
 
     /// <summary>

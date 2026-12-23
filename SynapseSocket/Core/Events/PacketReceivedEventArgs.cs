@@ -25,6 +25,9 @@ public struct PacketReceivedEventArgs
     /// </summary>
     public bool IsReliable { get; private set; }
 
+    /// <summary>
+    /// Creates empty event arguments with no connection or payload assigned.
+    /// </summary>
     public PacketReceivedEventArgs() { }
 
     /// <summary>

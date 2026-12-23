@@ -238,8 +238,11 @@ public class ConnectionReleasedTests
     /// A peer that handshakes again from the same endpoint, without disconnecting first, has its old session closed and
     /// released before the same connection object is established for the new one.
     /// </summary>
-    [Fact]
-    public void Reconnect_From_Same_Endpoint_Raises_Released_Before_Reestablishing()
+    /// <param name="isCloseHandlerThrowing">Whether a subscriber throws while the old session closes.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Reconnect_From_Same_Endpoint_Raises_Released_Before_Reestablishing(bool isCloseHandlerThrowing)
     {
         int port = TestHarness.GetFreePort();
         using SynapseManager server = new(TestHarness.ServerConfig(port));
@@ -247,6 +250,17 @@ public class ConnectionReleasedTests
 
         EventLog serverEventLog = new();
         serverEventLog.Attach(server);
+        int reportedFailures = 0;
+        int throwingCalls = 0;
+        server.UnhandledException += _ => reportedFailures++;
+        if (isCloseHandlerThrowing)
+        {
+            server.ConnectionClosed += _ =>
+            {
+                throwingCalls++;
+                throw new InvalidOperationException("The close subscriber failed.");
+            };
+        }
 
         server.Start();
 
@@ -262,6 +276,8 @@ public class ConnectionReleasedTests
 
         Assert.Equal(new[] { EventKind.Established, EventKind.Closed, EventKind.Released, EventKind.Established }, serverEventLog.Kinds);
         Assert.True(serverEventLog.IsAllFor(serverConnection), "The reconnect did not reuse the connection object.");
+        Assert.Equal(isCloseHandlerThrowing ? 1 : 0, throwingCalls);
+        Assert.Equal(0, reportedFailures);
     }
 
     /// <summary>

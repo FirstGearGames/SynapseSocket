@@ -134,7 +134,7 @@ internal static unsafe class NativeSocket
     /// <param name="buffer">Payload source.</param>
     /// <param name="offset">Start of the payload within <paramref name="buffer"/>.</param>
     /// <param name="length">Payload length.</param>
-    /// <param name="sockAddr">Destination address, as built by <see cref="TryBuildSockAddr"/>.</param>
+    /// <param name="sockAddr">Destination address, as built by <see cref="TryBuildSockAddr(IPEndPoint, byte[], out int)"/>.</param>
     /// <param name="sockAddrLength">Valid bytes within <paramref name="sockAddr"/>.</param>
     /// <returns>Bytes sent, or a negative value on error.</returns>
     /// <remarks>
