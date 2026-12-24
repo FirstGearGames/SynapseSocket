@@ -140,7 +140,7 @@ A single unsegmented packet carries `MaximumPayloadSize` bytes, which is the MTU
 
 On the receiving side, `PacketReceived` hands you the `Connection`, the `Payload` as an `ArraySegment<byte>`, and `IsReliable`. The payload is backed by a pooled buffer and is valid only for the duration of the handler.
 
-Setting `ReceivedPayloadCopyEnabled` to false removes the per-packet copy on the unreliable, unsegmented path: the segment then points straight into the engine's 64 KB receive buffer. Handlers must honour its `Offset` and `Count`, since the rest of that array holds the packet-type byte and residue from earlier datagrams, and must not call `Poll` re-entrantly. Reliable and segmented receives always copy.
+With `ReceivedPayloadCopyEnabled` set to false, an unsegmented unreliable payload points into the engine's 64 KB receive buffer. Read only the bytes indicated by `Offset` and `Count` and leave polling to the outer loop. A nested `Poll` skips the socket that is already delivering a packet, so the payload stays valid until the handler returns. Reliable and segmented receives always copy.
 
 ---
 
@@ -548,7 +548,7 @@ SynapseSocket.Tests/                   the test suite
 
 ## Tests
 
-256 xUnit tests in 23 suites. Almost all of them spin up real engines over loopback UDP sockets, with no mocking. Adversarial tests send hand-built datagrams from a plain `Socket`, the same thing a hostile peer on the network does.
+261 xUnit tests in 23 suites. Almost all of them spin up real engines over loopback UDP sockets, with no mocking. Adversarial tests send hand-built datagrams from a plain `Socket`, the same thing a hostile peer on the network does.
 
 | Suite | Tests | Coverage |
 |---|---|---|
@@ -558,7 +558,7 @@ SynapseSocket.Tests/                   the test suite
 | `HandshakeTimeoutTests` | 5 | A pending handshake timed out from when it began, the unset fallback, the full-cone schedule check |
 | `ConnectedSocketTests` | 2 | OS-connected sockets in both directions, and the full-cone combination throwing |
 | `ConnectionsListIntegrityTests` | 3 | Every connection's recorded list index matching its slot across removals |
-| `ConnectionReleasedTests` | 16 | `ConnectionReleased` raised once per connection after `ConnectionClosed`, or alone on `Stop` and `Dispose`; reconnects, and stop, dispose, disconnect or connect called from inside handlers, each releasing and returning a connection exactly once
+| `ConnectionReleasedTests` | 20 | One release per connection on close, stop, disposal and reconnect. Covers nested polling, successive gaps in reliable delivery and stopping during a batch. |
 | `DisconnectAfterDeliveryTests` | 2 | A lost reliable payload resent before a closing connection closes, and a closing connection delivering nothing more to the application
 | `SegmentationTests` | 3 | A large unreliable payload split and reassembled, an oversized reliable send throwing when segmentation is disabled, a declared assembly size above `MaximumReassembledPacketBytes` rejected |
 | `OutOfOrderTests` | 3 | Reordered segmented and unsegmented traffic arriving intact |
@@ -571,7 +571,7 @@ SynapseSocket.Tests/                   the test suite
 | `BeaconSecurityTests` | 5 | The beacon's join challenge, forged cookies, host-only heartbeat acknowledgement, per-address rate limiting |
 | `SweepFindingTests` | 49 | The robustness-sweep findings, each asserting the corrected behaviour; see `docs/ROBUSTNESS_SWEEP.md` |
 | `SecuritySweepTests` | 65 | The 2026-11 security sweep findings: forged disconnects, keep-alives, acknowledgements, segment acknowledgements, handshakes and malformed datagrams that no longer end, hold open, empty or ban a connected peer's session, nor end a connection still waiting on its handshake; the session token opening every handshake retry and travelling only between peers that both advertise it; a connected peer's new handshake challenged before its proof replaces the session; a server capped at or below `HandshakeChallengeThreshold` challenging every handshake in the form the peer reads, so spoofed handshakes cannot fill it; a datagram refused from a sender with no connection, outright or by an `UnknownPacketReceived` handler, dropped and counted without a violation; a forged run against a peer that predates session tokens earning it one strike rather than a ban; a reliable send past `Reliable.MaximumPendingPackets` returning `Dropped` without throwing or allocating; the held-byte budget holding a peer that never fills a reliable gap to its byte allowance, the segments of the awaited message included, dropping what goes past it unacknowledged and reported as rate limited, giving an abandoned message's bytes back when its assembly expires, never holding a message it cannot count, letting an honest sender deliver everything in order once the gap fills, and holding a sender stuck behind its own gap to the budget until its connection times out, with the budget off wherever the limits are; duplicate segments drawing one segment acknowledgement per resend interval, with a message whose acknowledgements are lost still completing through them; and data session tokens: forged unreliable, reliable, malformed segment and out-of-order reliable packets, and a packet too short for its token, dropped and counted rather than delivered, acknowledged or ending the session, honest traffic of every kind arriving intact within the MTU, reliable messages sent before the handshake is answered or while a session is replaced still arriving, the token used only when both sides ask for it, with older peers and either side off served exactly as before, and the data path allocating nothing either way |
-| `TelemetryAndLatencyTests` | 15 | Telemetry counts, and the latency simulator's delay, jitter, loss and reordering |
+| `TelemetryAndLatencyTests` | 16 | Telemetry counts and simulated delay, jitter, individual and burst losses, and reordering |
 | `ConnectionStressTests` | 4 | Many clients sending rapidly, and repeated connect, send and disconnect cycles |
 | `PayloadIntegrityStressTests` | 5 | Received payloads never sharing a buffer with an unrelated rental |
 | `GarbageCollectionTests` | 1 | Steady-state sending not triggering a collection |

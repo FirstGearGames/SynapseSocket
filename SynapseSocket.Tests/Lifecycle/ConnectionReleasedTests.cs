@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using CodeBoost.Performance;
 using Xunit;
 using SynapseSocket.Connections;
 using SynapseSocket.Core;
@@ -383,6 +384,163 @@ public class ConnectionReleasedTests
 
         Assert.Equal(0, releasedCountInsideHandler);
         Assert.Equal(new[] { EventKind.Established, EventKind.Released }, serverEventLog.Kinds);
+    }
+
+    /// <summary>
+    /// A nested poll must leave a borrowed payload readable until the outer callback returns, even if it then stops the manager.
+    /// </summary>
+    [Fact]
+    public void Nested_Poll_Cannot_Overwrite_Or_Release_The_Outer_Datagram()
+    {
+        int port = TestHarness.GetFreePort();
+        using SynapseManager server = new(TestHarness.ServerConfig(port, config => config.ReceivedPayloadCopyEnabled = false));
+        using SynapseManager client = new(TestHarness.ClientConfig());
+        server.Start();
+        client.Start();
+        SynapseConnection sender = client.Connect(new IPEndPoint(IPAddress.Loopback, port));
+        Assert.True(TestHarness.PumpUntil(() => sender.State is ConnectionState.Connected && server.Connections.Count == 1, WaitMilliseconds, server, client));
+
+        IngressEngine ingress = server.IngressEngines[0];
+        int deliveries = 0;
+        bool isBufferHeld = false;
+        byte observed = 0;
+        server.PacketReceived += packet =>
+        {
+            if (++deliveries != 1)
+                return;
+
+            server.Poll();
+            server.Stop();
+            isBufferHeld = ingress.IsReceiveBufferRented;
+            observed = packet.Payload[0];
+        };
+
+        client.Send(sender, new byte[] { 1 }, isReliable: false);
+        client.Send(sender, new byte[] { 2 }, isReliable: false);
+        Assert.True(TestHarness.PumpUntil(() => deliveries > 0, WaitMilliseconds, server));
+        Assert.Equal(1, deliveries);
+        Assert.Equal(1, observed);
+        Assert.True(isBufferHeld);
+        Assert.False(ingress.IsReceiveBufferRented);
+    }
+
+    /// <summary>
+    /// Two gaps reuse the same delivery list. Closing the first releases only the contiguous prefix and leaves the
+    /// bytes beyond the second gap charged to the connection until they are delivered.
+    /// </summary>
+    [Fact]
+    public void Successive_Gaps_Deliver_Each_Queued_Payload_Once_In_Order()
+    {
+        int port = TestHarness.GetFreePort();
+        using SynapseManager server = new(TestHarness.ServerConfig(port));
+        using SynapseManager client = new(TestHarness.ClientConfig());
+        server.Start();
+        client.Start();
+        SynapseConnection sender = client.Connect(new IPEndPoint(IPAddress.Loopback, port));
+        Assert.True(TestHarness.PumpUntil(() => sender.State is ConnectionState.Connected && server.Connections.Count == 1, WaitMilliseconds, server, client));
+
+        SynapseConnection receiver = server.Connections.Connections[0];
+        List<byte> deliveries = [];
+        server.PacketReceived += packet => deliveries.Add(packet.Payload[0]);
+
+        Send(1);
+        Send(4);
+        Send(3);
+        Assert.True(TestHarness.PumpUntil(() => receiver.ReorderBuffer.Count == 3, WaitMilliseconds, server));
+        Assert.Equal(3UL, receiver.ReorderBufferByteCount);
+
+        Send(0);
+        Assert.True(TestHarness.PumpUntil(() => deliveries.Count >= 2, WaitMilliseconds, server));
+        Assert.Equal(new byte[] { 0, 1 }, deliveries);
+        Assert.Equal(2UL, receiver.ReorderBufferByteCount);
+
+        Send(2);
+        Assert.True(TestHarness.PumpUntil(() => deliveries.Count >= 5, WaitMilliseconds, server));
+        Assert.Equal(new byte[] { 0, 1, 2, 3, 4 }, deliveries);
+        Assert.Empty(receiver.ReorderBuffer);
+        Assert.Equal(0UL, receiver.ReorderBufferByteCount);
+
+        void Send(byte sequence)
+        {
+            sender.NextOutgoingSequence = sequence;
+            client.Send(sender, new byte[] { sequence }, isReliable: true);
+        }
+    }
+
+    /// <summary>
+    /// Closing a reliable gap transfers several rentals out of the reorder buffer at once. A stop from the first
+    /// delivery must discard the rest before another peer starts on the same port.
+    /// </summary>
+    [Fact]
+    public void Stop_Inside_Reordered_Delivery_Discards_The_Batch_Before_Restart()
+    {
+        bool wasTracking = PoolTracker.TrackingEnabled;
+        PoolTracker.SetTrackingEnabled(isTrackingEnabled: true);
+        try
+        {
+            AssertStoppedBatchReleased();
+            PoolTracker.ThrowIfAnyRented();
+        }
+        finally
+        {
+            PoolTracker.SetTrackingEnabled(wasTracking);
+        }
+    }
+
+    /// <summary>
+    /// Drives both sessions through disposal before the caller checks that every rental was returned.
+    /// </summary>
+    private static void AssertStoppedBatchReleased()
+    {
+        int port = TestHarness.GetFreePort();
+        IPEndPoint endPoint = new(IPAddress.Loopback, port);
+        using SynapseManager server = new(TestHarness.ServerConfig(port));
+        using SynapseManager client = new(TestHarness.ClientConfig());
+        using SynapseManager replacement = new(TestHarness.ClientConfig());
+        server.Start();
+        client.Start();
+        SynapseConnection sender = client.Connect(endPoint);
+        Assert.True(TestHarness.PumpUntil(() => sender.State is ConnectionState.Connected && server.Connections.Count == 1, WaitMilliseconds, server, client));
+
+        SynapseConnection receiver = server.Connections.Connections[0];
+        IngressEngine ingress = server.IngressEngines[0];
+        List<byte> deliveries = [];
+        int releaseCount = 0;
+        int releasesDuringStop = -1;
+        server.ConnectionReleased += _ => releaseCount++;
+        server.PacketReceived += packet =>
+        {
+            deliveries.Add(packet.Payload[0]);
+            if (deliveries.Count != 1)
+                return;
+
+            server.Stop();
+            releasesDuringStop = releaseCount;
+        };
+
+        // Leave a gap at zero until the receiver holds both following messages.
+        sender.NextOutgoingSequence = 1;
+        client.Send(sender, new byte[] { 1 }, isReliable: true);
+        client.Send(sender, new byte[] { 2 }, isReliable: true);
+        Assert.True(TestHarness.PumpUntil(() => receiver.ReorderBuffer.Count == 2, WaitMilliseconds, server, client));
+        sender.NextOutgoingSequence = 0;
+        client.Send(sender, new byte[] { 0 }, isReliable: true);
+        Assert.True(TestHarness.PumpUntil(() => deliveries.Count > 0, WaitMilliseconds, server));
+
+        Assert.Equal(0, releasesDuringStop);
+        Assert.Equal(1, releaseCount);
+        Assert.False(ingress.IsReceiveBufferRented);
+        Assert.Empty(server.Connections.Connections);
+
+        server.Start();
+        replacement.Start();
+        SynapseConnection nextSender = replacement.Connect(endPoint);
+        Assert.True(TestHarness.PumpUntil(() => nextSender.State is ConnectionState.Connected && server.Connections.Count == 1, WaitMilliseconds, server, replacement));
+        replacement.Send(nextSender, new byte[] { 3 }, isReliable: true);
+        Assert.True(TestHarness.PumpUntil(() => deliveries.Contains(3), WaitMilliseconds, server, replacement));
+        Assert.Equal(new byte[] { 0, 3 }, deliveries);
+        server.Stop();
+        Assert.Equal(2, releaseCount);
     }
 
     /// <summary>

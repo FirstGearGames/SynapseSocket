@@ -1,10 +1,10 @@
 using System;
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -412,6 +412,11 @@ internal sealed partial class IngressEngine
     /// </summary>
     private bool _isDraining;
     /// <summary>
+    /// Holds a contiguous batch while its callbacks run. Only the active drain can use it. The first gap rents
+    /// the list, each batch clears its references, and the stopped engine returns the list after the drain exits.
+    /// </summary>
+    private List<ArraySegment<byte>>? _reorderedBatch;
+    /// <summary>
     /// Caller-owned sockaddr the native receive fills per datagram, reused for the engine's lifetime. Replaces the
     /// SocketAddress, IPEndPoint and IPAddress that the managed any-sender receive creates every time.
     /// </summary>
@@ -511,6 +516,10 @@ internal sealed partial class IngressEngine
     /// </param>
     public void Drain(long nowTicks)
     {
+        // A nested poll must not overwrite a borrowed payload or release the outer drain's receive buffer.
+        if (_isDraining)
+            return;
+
         _isDraining = true;
 
         try
@@ -565,6 +574,9 @@ internal sealed partial class IngressEngine
             TrackedArrayPool<byte>.Return(_transformBuffer, clearArray: false);
             _transformBuffer = null;
         }
+
+        if (_reorderedBatch is not null)
+            ListPool<ArraySegment<byte>>.ReturnAndNullifyReference(ref _reorderedBatch);
 
         // The manager builds fresh ingress engines on every Start, so a stopped engine is never reused.
         _natChallengeHmac.Dispose();
@@ -895,53 +907,20 @@ internal sealed partial class IngressEngine
             else
             {
                 byte[] payloadCopyBuffer = TrackedArrayPool<byte>.Rent(fastPayloadLength);
-                Buffer.BlockCopy(buffer, PacketHeader.TypeSize, payloadCopyBuffer, 0, fastPayloadLength);
+                buffer.AsSpan(PacketHeader.TypeSize, fastPayloadLength).CopyTo(payloadCopyBuffer);
                 PayloadDelivered?.Invoke(synapseConnection, new(payloadCopyBuffer, 0, fastPayloadLength), isReliable: false, isPayloadRented: true);
             }
 
             return;
         }
 
-        // Unknown packet type, byte outside the Synapse PacketType range.
-        // External protocols (e.g. beacon/rendezvous clients) piggyback here intentionally.
-        byte typeByte = buffer[0];
-
-        if (typeByte > PacketHeader.HighestPacketTypeByte)
+        if (buffer[0] > PacketHeader.HighestPacketTypeByte)
         {
-            /* UnknownPacketsEnabled value is not cached
-             * because this condition is rare. */
-            if (!_config.Security.UnknownPacketsEnabled)
-            {
-                _telemetry.OnSecurityDroppedReceived();
-
-                // A sender with no connection is only counted, and so is a peer that takes part in session tokens; see HandleDatagram.
-                if (synapseConnection is { SessionTokenState: SessionTokenState.Unsupported })
-                    ViolationOccurred?.Invoke(fromEndPoint, synapseConnection.Signature, ViolationReason.UnknownPacket, length, logEntry: default, ViolationAction.KickAndBlacklist);
-
-                return;
-            }
-
-            FilterResult unknownFilterResult = UnknownPacketReceived?.Invoke(fromEndPoint, new(buffer, 0, length)) ?? FilterResult.Allowed;
-
-            if (unknownFilterResult != FilterResult.Allowed)
-            {
-                _telemetry.OnSecurityDroppedReceived();
-
-                if (synapseConnection is { SessionTokenState: SessionTokenState.Unsupported })
-                    ViolationOccurred?.Invoke(fromEndPoint, synapseConnection.Signature, ViolationReason.UnknownPacket, length, LogEntry.Warning(ResolveFilterViolationDetails(unknownFilterResult)), ViolationAction.KickAndBlacklist);
-            }
-
+            ProcessUnknownPacket(buffer, length, fromEndPoint, synapseConnection);
             return;
         }
 
-        PacketType type;
-        ushort sequence;
-        ushort segmentId;
-        byte segmentIndex;
-        byte segmentCount;
-        int headerSize;
-
-        if (!PacketHeader.TryRead(buffer.AsSpan(0, length), out headerSize, out type, out sequence, out segmentId, out segmentIndex, out segmentCount))
+        if (!PacketHeader.TryRead(buffer.AsSpan(0, length), out int headerSize, out PacketType type, out ushort sequence, out ushort segmentId, out byte segmentIndex, out byte segmentCount))
         {
             _telemetry.OnSecurityDroppedReceived();
 
@@ -952,7 +931,7 @@ internal sealed partial class IngressEngine
             return;
         }
 
-        // Connection-less packet types, handled before any connection lookup.
+        // Handshakes and NAT traffic need no connection. A keep-alive only updates an existing peer.
         switch (type)
         {
             case PacketType.Handshake:
@@ -966,6 +945,10 @@ internal sealed partial class IngressEngine
             case PacketType.NatChallenge:
                 ProcessNatChallengeExchange(fromEndPoint, buffer.AsSpan(headerSize, length - headerSize));
                 return;
+
+            case PacketType.KeepAlive when synapseConnection is not null:
+                _ = TryAcceptControlPacket(buffer, ref length, headerSize, synapseConnection, nowTicks);
+                return;
         }
 
         if (synapseConnection is null)
@@ -977,80 +960,22 @@ internal sealed partial class IngressEngine
         switch (type)
         {
             case PacketType.Disconnect:
-            {
-                if (!TryAcceptControlPacket(buffer, ref length, headerSize, synapseConnection, nowTicks))
-                    return;
+                if (TryAcceptControlPacket(buffer, ref length, headerSize, synapseConnection, nowTicks))
+                    ProcessDisconnect(fromEndPoint, synapseConnection);
 
-                /* Reported before the teardown, so the violation's observers still find the connection live, and torn down
-                 * whatever action was settled. A kick has already torn it down, which the teardown checks for, and a handler
-                 * that stopped the engine has released it, so nothing more is done then. */
-                ViolationOccurred?.Invoke(fromEndPoint, synapseConnection.Signature, ViolationReason.PeerDisconnect, packetSize: 0, logEntry: default, ViolationAction.Ignore);
-
-                if (IsRunning)
-                    TeardownRequested?.Invoke(synapseConnection);
-
-                return;
-            }
-
-            case PacketType.KeepAlive:
-                _ = TryAcceptControlPacket(buffer, ref length, headerSize, synapseConnection, nowTicks);
                 return;
 
             case PacketType.SegmentAck:
-            {
-                if (!TryAcceptControlPacket(buffer, ref length, headerSize, synapseConnection, nowTicks))
-                    return;
-
-                /* Selective acknowledgement: the peer is telling us which segments of this message it already
-                 * holds, so the retransmit sweep can skip them instead of resending the whole thing. */
-                if (synapseConnection.PendingReliableQueue.TryGetValue(sequence, out SynapseConnection.PendingReliable? partiallyAcked))
-                {
-                    int bitmapLength = length - headerSize;
-
-                    // A packet the send throttle still holds cannot all have arrived, so a report claiming it has is not released on.
-                    if (bitmapLength > 0 && partiallyAcked.ApplyAckedBitmap(buffer.AsSpan(headerSize, bitmapLength)) && !partiallyAcked.IsQueued)
-                    {
-                        // Every segment confirmed: the message is delivered, so drop it like a full ack would.
-                        synapseConnection.PendingReliableQueue.Remove(sequence);
-                        SynapseConnection.ReleasePendingReliable(partiallyAcked);
-
-                        if (synapseConnection.IsClosing && synapseConnection.PendingReliableQueue.Count == 0)
-                            DeliveryCompleted?.Invoke(synapseConnection);
-                    }
-                }
+                if (TryAcceptControlPacket(buffer, ref length, headerSize, synapseConnection, nowTicks))
+                    ProcessSegmentAck(buffer, length, headerSize, synapseConnection, sequence);
 
                 return;
-            }
 
             case PacketType.Ack:
-            {
-                if (!TryAcceptControlPacket(buffer, ref length, headerSize, synapseConnection, nowTicks))
-                    return;
-
-                /* An ack datagram carries one or more sequences packed back to back after the type byte. Remove
-                 * each immediately (stopping retransmission and freeing backpressure) and return its buffer now:
-                 * the engine is single-threaded, so no retransmit can be reading it concurrently. */
-                for (int offset = PacketHeader.TypeSize; offset + PacketHeader.SequenceSize <= length; offset += PacketHeader.SequenceSize)
-                {
-                    ushort ackedSequence = (ushort)(buffer[offset] | (buffer[offset + 1] << 8));
-
-                    if (synapseConnection.PendingReliableQueue.Remove(ackedSequence, out SynapseConnection.PendingReliable? acked))
-                    {
-                        /* A packet the send throttle still holds has not been sent, so an acknowledgement of it is not genuine. It goes
-                         * back rather than being released, which would free the bytes the queue is still waiting to send. */
-                        if (acked.IsQueued)
-                            synapseConnection.PendingReliableQueue[ackedSequence] = acked;
-                        else
-                            SynapseConnection.ReleasePendingReliable(acked);
-                    }
-                }
-
-                // The last acknowledgement a connection closing after delivery was waiting for is what lets it close.
-                if (synapseConnection.IsClosing && synapseConnection.PendingReliableQueue.Count == 0)
-                    DeliveryCompleted?.Invoke(synapseConnection);
+                if (TryAcceptControlPacket(buffer, ref length, headerSize, synapseConnection, nowTicks))
+                    ProcessAcks(buffer, length, synapseConnection, sequence);
 
                 return;
-            }
         }
 
         // As on the fast path, and before anything is held, acknowledged or reported as a violation for the packet.
@@ -1078,123 +1003,262 @@ internal sealed partial class IngressEngine
             return;
         }
 
-        if (type is PacketType.Segmented or PacketType.ReliableSegmented)
+        if (type == PacketType.Reliable)
         {
-            /* Ungated: a bound on memory a remote peer controls is not a switchable feature. The product is a
-             * sound upper bound only because TryReassemble now refuses any segment larger than the MTU; widened
-             * to ulong so a large configured MTU cannot wrap the multiplication. */
-            if ((ulong)segmentCount * _effectiveMaximumTransmissionUnit > _effectiveMaximumReassembledPacketSize)
-            {
-                _telemetry.OnSecurityDroppedReceived();
-                ViolationOccurred?.Invoke(fromEndPoint, synapseConnection.Signature, ViolationReason.Oversized, length, LogEntry.Warning(ViolationSegmentAssemblyOversized), ViolationAction.KickAndBlacklist);
-                return;
-            }
+            ProcessReliablePacket(new(buffer, headerSize, payloadLength), length, fromEndPoint, synapseConnection, sequence);
+            return;
         }
 
-        switch (type)
+        if (type is not (PacketType.Segmented or PacketType.ReliableSegmented))
+            return;
+
+        /* Ungated: a bound on memory a remote peer controls is not a switchable feature. The product is a
+         * sound upper bound only because TryReassemble now refuses any segment larger than the MTU; widened
+         * to ulong so a large configured MTU cannot wrap the multiplication. */
+        if ((ulong)segmentCount * _effectiveMaximumTransmissionUnit > _effectiveMaximumReassembledPacketSize)
         {
-            case PacketType.Reliable:
+            _telemetry.OnSecurityDroppedReceived();
+            ViolationOccurred?.Invoke(fromEndPoint, synapseConnection.Signature, ViolationReason.Oversized, length, LogEntry.Warning(ViolationSegmentAssemblyOversized), ViolationAction.KickAndBlacklist);
+            return;
+        }
+
+        if (type == PacketType.ReliableSegmented)
+        {
+            if (_config.Segment.ReliableEnabled)
+                ProcessReliableSegment(new(buffer, headerSize, payloadLength), length, fromEndPoint, synapseConnection, sequence, segmentId, segmentIndex, segmentCount, nowTicks);
+        }
+        else if (_config.Segment.UnreliableMode != UnreliableSegmentMode.Disabled)
+            ProcessUnreliableSegment(new(buffer, headerSize, payloadLength), length, fromEndPoint, synapseConnection, segmentId, segmentIndex, segmentCount, nowTicks);
+    }
+
+    /// <summary>
+    /// Offers a datagram outside the Synapse type range to the configured external protocol handler.
+    /// </summary>
+    /// <param name="buffer">The borrowed receive buffer.</param>
+    /// <param name="length">The length of the datagram in bytes.</param>
+    /// <param name="fromEndPoint">The endpoint that sent the datagram.</param>
+    /// <param name="synapseConnection">The connection for the sender, or null for an unknown endpoint.</param>
+    private void ProcessUnknownPacket(byte[] buffer, int length, IPEndPoint fromEndPoint, SynapseConnection? synapseConnection)
+    {
+        /* UnknownPacketsEnabled value is not cached
+         * because this condition is rare. */
+        if (!_config.Security.UnknownPacketsEnabled)
+        {
+            _telemetry.OnSecurityDroppedReceived();
+
+            // A sender with no connection is only counted, and so is a peer that takes part in session tokens; see HandleDatagram.
+            if (synapseConnection is { SessionTokenState: SessionTokenState.Unsupported })
+                ViolationOccurred?.Invoke(fromEndPoint, synapseConnection.Signature, ViolationReason.UnknownPacket, length, logEntry: default, ViolationAction.KickAndBlacklist);
+
+            return;
+        }
+
+        FilterResult unknownFilterResult = UnknownPacketReceived?.Invoke(fromEndPoint, new(buffer, 0, length)) ?? FilterResult.Allowed;
+
+        if (unknownFilterResult != FilterResult.Allowed)
+        {
+            _telemetry.OnSecurityDroppedReceived();
+
+            if (synapseConnection is { SessionTokenState: SessionTokenState.Unsupported })
+                ViolationOccurred?.Invoke(fromEndPoint, synapseConnection.Signature, ViolationReason.UnknownPacket, length, LogEntry.Warning(ResolveFilterViolationDetails(unknownFilterResult)), ViolationAction.KickAndBlacklist);
+        }
+    }
+
+    /// <summary>
+    /// Reports a verified disconnect before tearing down the peer.
+    /// </summary>
+    /// <param name="fromEndPoint">The endpoint that sent the datagram.</param>
+    /// <param name="synapseConnection">The connection that received the datagram.</param>
+    private void ProcessDisconnect(IPEndPoint fromEndPoint, SynapseConnection synapseConnection)
+    {
+        /* Reported before the teardown, so the violation's observers still find the connection live, and torn down
+         * whatever action was settled. A kick has already torn it down, which the teardown checks for, and a handler
+         * that stopped the engine has released it, so nothing more is done then. */
+        ViolationOccurred?.Invoke(fromEndPoint, synapseConnection.Signature, ViolationReason.PeerDisconnect, packetSize: 0, logEntry: default, ViolationAction.Ignore);
+
+        if (IsRunning)
+            TeardownRequested?.Invoke(synapseConnection);
+    }
+
+    /// <summary>
+    /// Records a selective acknowledgement and releases the message once all transmitted segments are acknowledged.
+    /// </summary>
+    /// <param name="buffer">The borrowed receive buffer.</param>
+    /// <param name="length">The length of the datagram in bytes.</param>
+    /// <param name="headerSize">The number of bytes before the payload.</param>
+    /// <param name="synapseConnection">The connection that received the datagram.</param>
+    /// <param name="sequence">The reliable sequence of the message.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ProcessSegmentAck(byte[] buffer, int length, int headerSize, SynapseConnection synapseConnection, ushort sequence)
+    {
+        /* Selective acknowledgement: the peer is telling us which segments of this message it already
+         * holds, so the retransmit sweep can skip them instead of resending the whole thing. */
+        if (synapseConnection.PendingReliableQueue.TryGetValue(sequence, out SynapseConnection.PendingReliable? partiallyAcked))
+        {
+            int bitmapLength = length - headerSize;
+
+            // A packet the send throttle still holds cannot all have arrived, so a report claiming it has is not released on.
+            if (bitmapLength > 0 && partiallyAcked.ApplyAckedBitmap(buffer.AsSpan(headerSize, bitmapLength)) && !partiallyAcked.IsQueued)
             {
-                /* An out-of-order packet is held until its gap fills, so it has to fit the budget before it is acknowledged. One that
-                 * does not is dropped unacknowledged, and the sender resends it once the gap has drained. */
-                if (sequence != synapseConnection.NextExpectedSequence && IsOutOfOrderPacketPastBudget(synapseConnection, sequence, payloadLength))
-                {
-                    ReportHeldByteBudgetExceeded(fromEndPoint, synapseConnection, length);
-                    return;
-                }
+                // Every segment confirmed: the message is delivered, so drop it like a full ack would.
+                synapseConnection.PendingReliableQueue.Remove(sequence);
+                SynapseConnection.ReleasePendingReliable(partiallyAcked);
 
-                byte[] payloadBuffer = TrackedArrayPool<byte>.Rent(payloadLength);
-                Buffer.BlockCopy(buffer, headerSize, payloadBuffer, 0, payloadLength);
-
-                EnqueueOrSendAck(synapseConnection, sequence);
-
-                ArraySegment<byte> payload = new(payloadBuffer, 0, payloadLength);
-                DeliverOrdered(synapseConnection, sequence, payload, isReliable: true);
-
-                return;
-            }
-
-            case PacketType.ReliableSegmented:
-            {
-                if (_config.Segment.ReliableEnabled)
-                {
-                    PacketReassembler reassembler = GetOrRentReassembler(synapseConnection);
-                    int splitMessageIndex = synapseConnection.FindSplitMessage(segmentId);
-                    bool hasSplitMessageRoom = splitMessageIndex != SynapseConnection.UnsetSplitMessageIndex || synapseConnection.SplitMessageCount < _splitMessageLimit;
-
-                    // Held until its message completes, so a segment past the budget is dropped before it is stored; the sender resends it.
-                    if (IsReliableSegmentPastBudget(synapseConnection, payloadLength, hasSplitMessageRoom))
-                    {
-                        ReportHeldByteBudgetExceeded(fromEndPoint, synapseConnection, length);
-                        return;
-                    }
-
-                    /* Read straight out of the receive buffer. TryReassemble copies each segment into the
-                     * assembly's own storage anyway, so renting an intermediate buffer just to copy into it and
-                     * immediately return it was a second copy and a pool round-trip per segment. */
-                    bool isAssembled = reassembler.TryReassemble(segmentId, segmentIndex, segmentCount, new(buffer, headerSize, payloadLength), isReliable: true, nowTicks, out ArraySegment<byte> assembledPayload, out bool isProtocolViolation, out bool isDuplicateSegment);
-
-                    if (isAssembled)
-                    {
-                        if (splitMessageIndex != SynapseConnection.UnsetSplitMessageIndex)
-                            synapseConnection.RemoveSplitMessage(splitMessageIndex);
-
-                        EnqueueOrSendAck(synapseConnection, sequence);
-                        DeliverOrdered(synapseConnection, sequence, assembledPayload, isReliable: true);
-
-                        return;
-                    }
-
-                    /* The reassembler stored a new segment of a well-formed message it had room for, so it is counted. A message it discards
-                     * for a contradicting segment keeps its entry until the entry expires: only a peer breaking the protocol sends one, and
-                     * the bytes still counted come out of that peer's own allowance. */
-                    if (!isDuplicateSegment && !isProtocolViolation && hasSplitMessageRoom && segmentIndex < segmentCount && segmentCount <= _effectiveMaximumSegments)
-                        splitMessageIndex = synapseConnection.AddSplitMessageBytes(splitMessageIndex, segmentId, payloadLength, nowTicks);
-
-                    if (isDuplicateSegment || segmentIndex == segmentCount - 1)
-                    {
-                        /* Report what we hold, so the sender repairs the gap instead of resending the message.
-                         *
-                         * Two triggers. The last segment arriving while the assembly is still incomplete means the
-                         * burst finished and something was lost. Reporting immediately avoids the sender's first
-                         * blind retransmit of everything. A duplicate segment covers the case where the last one
-                         * was itself lost, so the only signal is the sender retransmitting.
-                         *
-                         * A duplicate draws a report at most once per resend interval for its message: resending a held
-                         * segment costs a few bytes, and every report is a full bitmap. It is paced rather than dropped,
-                         * because a sender whose final acknowledgement was lost recovers the message through it. */
-                        if ((!isDuplicateSegment || synapseConnection.IsSegmentAckDue(splitMessageIndex, nowTicks, _segmentAckIntervalTicks))
-                            && reassembler.TryWriteReceivedBitmap(segmentId, new(_receivedBitmapBuffer), out _))
-                        {
-                            synapseConnection.RecordSegmentAck(splitMessageIndex, nowTicks);
-                            _sender.SendSegmentAck(synapseConnection, sequence, _receivedBitmapBuffer);
-                        }
-                    }
-                    else if (isProtocolViolation)
-                        ReportSegmentViolation(fromEndPoint, synapseConnection, payloadLength, length);
-                }
-
-                return;
-            }
-
-            case PacketType.Segmented:
-            {
-                if (_config.Segment.UnreliableMode != UnreliableSegmentMode.Disabled)
-                {
-                    // See the reliable case: the assembly copies internally, so the intermediate rental was dead weight.
-                    PacketReassembler reassembler = GetOrRentReassembler(synapseConnection);
-
-                    if (reassembler.TryReassemble(segmentId, segmentIndex, segmentCount, new(buffer, headerSize, payloadLength), isReliable: false, nowTicks, out ArraySegment<byte> assembledPayload, out bool isProtocolViolation, out _))
-                    {
-                        PayloadDelivered?.Invoke(synapseConnection, assembledPayload, isReliable: false, isPayloadRented: true);
-                    }
-                    else if (isProtocolViolation)
-                        ReportSegmentViolation(fromEndPoint, synapseConnection, payloadLength, length);
-                }
-
-                return;
+                if (synapseConnection.IsClosing && synapseConnection.PendingReliableQueue.Count == 0)
+                    DeliveryCompleted?.Invoke(synapseConnection);
             }
         }
+    }
+
+    /// <summary>
+    /// Releases acknowledged messages before testing whether a graceful close can finish.
+    /// </summary>
+    /// <param name="buffer">The borrowed receive buffer.</param>
+    /// <param name="length">The length of the datagram in bytes.</param>
+    /// <param name="synapseConnection">The connection that received the datagram.</param>
+    /// <param name="sequence">The first sequence, already read from the header.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ProcessAcks(byte[] buffer, int length, SynapseConnection synapseConnection, ushort sequence)
+    {
+        /* An ack datagram carries one or more sequences packed back to back after the type byte. Remove
+         * each immediately (stopping retransmission and freeing backpressure) and return its buffer now:
+         * the engine is single-threaded, so no retransmit can be reading it concurrently. */
+        for (int offset = PacketHeader.TypeSize + PacketHeader.SequenceSize; ; offset += PacketHeader.SequenceSize)
+        {
+            if (synapseConnection.PendingReliableQueue.Remove(sequence, out SynapseConnection.PendingReliable? acked))
+            {
+                /* A packet the send throttle still holds has not been sent, so an acknowledgement of it is not genuine. It goes
+                 * back rather than being released, which would free the bytes the queue is still waiting to send. */
+                if (acked.IsQueued)
+                    synapseConnection.PendingReliableQueue[sequence] = acked;
+                else
+                    SynapseConnection.ReleasePendingReliable(acked);
+            }
+
+            if (offset + PacketHeader.SequenceSize > length)
+                break;
+
+            sequence = BinaryPrimitives.ReadUInt16LittleEndian(buffer.AsSpan(offset));
+        }
+
+        // The last acknowledgement a connection closing after delivery was waiting for is what lets it close.
+        if (synapseConnection.IsClosing && synapseConnection.PendingReliableQueue.Count == 0)
+            DeliveryCompleted?.Invoke(synapseConnection);
+    }
+
+    /// <summary>
+    /// Checks the receive budget before taking ownership of an unsegmented reliable payload.
+    /// </summary>
+    /// <param name="payload">The payload borrowed from the receive buffer.</param>
+    /// <param name="length">The length of the datagram in bytes.</param>
+    /// <param name="fromEndPoint">The endpoint that sent the datagram.</param>
+    /// <param name="synapseConnection">The connection that received the datagram.</param>
+    /// <param name="sequence">The reliable sequence of the message.</param>
+    private void ProcessReliablePacket(ArraySegment<byte> payload, int length, IPEndPoint fromEndPoint, SynapseConnection synapseConnection, ushort sequence)
+    {
+        /* An out-of-order packet is held until its gap fills, so it has to fit the budget before it is acknowledged. One that
+         * does not is dropped unacknowledged, and the sender resends it once the gap has drained. */
+        if (sequence != synapseConnection.NextExpectedSequence && IsOutOfOrderPacketPastBudget(synapseConnection, sequence, payload.Count))
+        {
+            ReportHeldByteBudgetExceeded(fromEndPoint, synapseConnection, length);
+            return;
+        }
+
+        byte[] payloadBuffer = TrackedArrayPool<byte>.Rent(payload.Count);
+        payload.AsSpan().CopyTo(payloadBuffer);
+        DeliverOrdered(synapseConnection, sequence, new(payloadBuffer, 0, payload.Count));
+    }
+
+    /// <summary>
+    /// Accounts for held bytes and reports missing segments until the message can enter ordered delivery.
+    /// </summary>
+    /// <param name="segment">The segment borrowed from the receive buffer.</param>
+    /// <param name="length">The length of the datagram in bytes.</param>
+    /// <param name="fromEndPoint">The endpoint that sent the datagram.</param>
+    /// <param name="synapseConnection">The connection that received the datagram.</param>
+    /// <param name="sequence">The reliable sequence of the message.</param>
+    /// <param name="segmentId">The identifier shared by the segments of this message.</param>
+    /// <param name="segmentIndex">The zero-based position of the segment.</param>
+    /// <param name="segmentCount">The number of segments in the message.</param>
+    /// <param name="nowTicks">The timestamp of this poll.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ProcessReliableSegment(ArraySegment<byte> segment, int length, IPEndPoint fromEndPoint, SynapseConnection synapseConnection, ushort sequence, ushort segmentId, byte segmentIndex, byte segmentCount, long nowTicks)
+    {
+        PacketReassembler reassembler = GetOrRentReassembler(synapseConnection);
+        int splitMessageIndex = synapseConnection.FindSplitMessage(segmentId);
+        bool hasSplitMessageRoom = splitMessageIndex != SynapseConnection.UnsetSplitMessageIndex || synapseConnection.SplitMessageCount < _splitMessageLimit;
+
+        // Held until its message completes, so a segment past the budget is dropped before it is stored; the sender resends it.
+        if (IsReliableSegmentPastBudget(synapseConnection, segment.Count, hasSplitMessageRoom))
+        {
+            ReportHeldByteBudgetExceeded(fromEndPoint, synapseConnection, length);
+            return;
+        }
+
+        /* Read straight out of the receive buffer. TryReassemble copies each segment into the
+         * assembly's own storage anyway, so renting an intermediate buffer just to copy into it and
+         * immediately return it was a second copy and a pool round-trip per segment. */
+        bool isAssembled = reassembler.TryReassemble(segmentId, segmentIndex, segmentCount, segment, isReliable: true, nowTicks, out ArraySegment<byte> assembledPayload, out bool isProtocolViolation, out bool isDuplicateSegment);
+
+        if (isAssembled)
+        {
+            if (splitMessageIndex != SynapseConnection.UnsetSplitMessageIndex)
+                synapseConnection.RemoveSplitMessage(splitMessageIndex);
+
+            DeliverOrdered(synapseConnection, sequence, assembledPayload);
+
+            return;
+        }
+
+        /* The reassembler stored a new segment of a well-formed message it had room for, so it is counted. A message it discards
+         * for a contradicting segment keeps its entry until the entry expires: only a peer breaking the protocol sends one, and
+         * the bytes still counted come out of that peer's own allowance. */
+        if (!isDuplicateSegment && !isProtocolViolation && hasSplitMessageRoom && segmentIndex < segmentCount && segmentCount <= _effectiveMaximumSegments)
+            splitMessageIndex = synapseConnection.AddSplitMessageBytes(splitMessageIndex, segmentId, segment.Count, nowTicks);
+
+        if (isDuplicateSegment || segmentIndex == segmentCount - 1)
+        {
+            /* Report what we hold, so the sender repairs the gap instead of resending the message.
+             *
+             * Two triggers. The last segment arriving while the assembly is still incomplete means the
+             * burst finished and something was lost. Reporting immediately avoids the sender's first
+             * blind retransmit of everything. A duplicate segment covers the case where the last one
+             * was itself lost, so the only signal is the sender retransmitting.
+             *
+             * A duplicate draws a report at most once per resend interval for its message: resending a held
+             * segment costs a few bytes, and every report is a full bitmap. It is paced rather than dropped,
+             * because a sender whose final acknowledgement was lost recovers the message through it. */
+            if ((!isDuplicateSegment || synapseConnection.IsSegmentAckDue(splitMessageIndex, nowTicks, _segmentAckIntervalTicks))
+                && reassembler.TryWriteReceivedBitmap(segmentId, new(_receivedBitmapBuffer), out _))
+            {
+                synapseConnection.RecordSegmentAck(splitMessageIndex, nowTicks);
+                _sender.SendSegmentAck(synapseConnection, sequence, _receivedBitmapBuffer);
+            }
+        }
+        else if (isProtocolViolation)
+            ReportSegmentViolation(fromEndPoint, synapseConnection, segment.Count, length);
+    }
+
+    /// <summary>
+    /// Delivers the assembled rental as soon as the last missing unreliable segment arrives.
+    /// </summary>
+    /// <param name="segment">The segment borrowed from the receive buffer.</param>
+    /// <param name="length">The length of the datagram in bytes.</param>
+    /// <param name="fromEndPoint">The endpoint that sent the datagram.</param>
+    /// <param name="synapseConnection">The connection that received the datagram.</param>
+    /// <param name="segmentId">The identifier shared by the segments of this message.</param>
+    /// <param name="segmentIndex">The zero-based position of the segment.</param>
+    /// <param name="segmentCount">The number of segments in the message.</param>
+    /// <param name="nowTicks">The timestamp of this poll.</param>
+    private void ProcessUnreliableSegment(ArraySegment<byte> segment, int length, IPEndPoint fromEndPoint, SynapseConnection synapseConnection, ushort segmentId, byte segmentIndex, byte segmentCount, long nowTicks)
+    {
+        // See the reliable case: the assembly copies internally, so the intermediate rental was dead weight.
+        PacketReassembler reassembler = GetOrRentReassembler(synapseConnection);
+
+        if (reassembler.TryReassemble(segmentId, segmentIndex, segmentCount, segment, isReliable: false, nowTicks, out ArraySegment<byte> assembledPayload, out bool isProtocolViolation, out _))
+            PayloadDelivered?.Invoke(synapseConnection, assembledPayload, isReliable: false, isPayloadRented: true);
+        else if (isProtocolViolation)
+            ReportSegmentViolation(fromEndPoint, synapseConnection, segment.Count, length);
     }
 
     /// <summary>
@@ -1275,11 +1339,15 @@ internal sealed partial class IngressEngine
     /// </summary>
     /// <param name="synapseConnection">The connection whose reassembler is needed.</param>
     /// <returns>The initialised <see cref="PacketReassembler"/> assigned to the connection.</returns>
-    private PacketReassembler GetOrRentReassembler(SynapseConnection synapseConnection)
-    {
-        if (synapseConnection.Reassembler is not null)
-            return synapseConnection.Reassembler;
+    private PacketReassembler GetOrRentReassembler(SynapseConnection synapseConnection) => synapseConnection.Reassembler ?? RentReassembler(synapseConnection);
 
+    /// <summary>
+    /// Initializes a reassembler for the connection, returning the spare if another thread assigned one first.
+    /// </summary>
+    /// <param name="synapseConnection">The connection receiving a segmented message.</param>
+    /// <returns>The reassembler held by the connection.</returns>
+    private PacketReassembler RentReassembler(SynapseConnection synapseConnection)
+    {
         PacketReassembler rented = ResettableObjectPool<PacketReassembler>.Rent();
         rented.Initialize(_effectiveMaximumTransmissionUnit, _effectiveMaximumSegments, _config.Segment.MaximumConcurrentAssembliesPerConnection);
 
@@ -1345,19 +1413,21 @@ internal sealed partial class IngressEngine
     }
 
     /// <summary>
-    /// Delivers in-order isReliable payloads and drains any consecutive buffered packets from the reorder buffer.
+    /// Delivers reliable payloads in order and drains consecutive packets held behind a gap.
     /// </summary>
     /// <param name="synapseConnection">The connection the payload belongs to.</param>
     /// <param name="sequence">The sequence number of the arriving packet.</param>
     /// <param name="payload">The payload bytes to deliver.</param>
-    /// <param name="isReliable">True if the payload was sent reliably; forwarded to <see cref="PayloadDelivered"/>.</param>
     /// <remarks>
-    /// Every payload reaching this method is backed by a buffer rented from <see cref="ArrayPool{T}.Shared"/>, whether it
+    /// Every payload reaching this method is backed by a buffer rented from <see cref="TrackedArrayPool{T0}"/>, whether it
     /// arrived unsegmented, was reassembled, or was held in the reorder buffer. Ownership therefore always transfers to
     /// the delivery, and the buffer is returned here on each path that drops a payload instead of delivering it.
     /// </remarks>
-    private void DeliverOrdered(SynapseConnection synapseConnection, ushort sequence, ArraySegment<byte> payload, bool isReliable)
+    private void DeliverOrdered(SynapseConnection synapseConnection, ushort sequence, ArraySegment<byte> payload)
     {
+        // Only complete messages within budget arrive here. A retransmission still needs its acknowledgement.
+        EnqueueOrSendAck(synapseConnection, sequence);
+
         if (sequence != synapseConnection.NextExpectedSequence)
         {
             // Half-space comparison: if (sequence - NextExpectedSequence) wraps past the midpoint,
@@ -1392,40 +1462,54 @@ internal sealed partial class IngressEngine
 
         synapseConnection.NextExpectedSequence++;
 
-        /* Loss-free case, which is the overwhelming majority: nothing was buffered behind this packet, so there is
-         * no batch to assemble. Renting a pooled list to carry exactly one element and returning it immediately is
-         * pure overhead on the dominant path. The sequence bookkeeping is already complete here, so a handler that
-         * re-enters the engine still sees consistent state. */
-        if (!synapseConnection.ReorderBuffer.TryGetValue(synapseConnection.NextExpectedSequence, out ArraySegment<byte> nextPayload))
+        // Most arrivals have nothing waiting behind them. When a gap closes, take the next payload in one lookup.
+        if (synapseConnection.ReorderBuffer.Count == 0 || !synapseConnection.ReorderBuffer.Remove(synapseConnection.NextExpectedSequence, out ArraySegment<byte> nextPayload))
         {
-            PayloadDelivered?.Invoke(synapseConnection, payload, isReliable, isPayloadRented: true);
+            PayloadDelivered?.Invoke(synapseConnection, payload, isReliable: true, isPayloadRented: true);
             return;
         }
 
+        DeliverReorderedBatch(synapseConnection, payload, nextPayload);
+    }
+
+    /// <summary>
+    /// Detaches contiguous messages before the first callback and returns any that a stop prevents from being delivered.
+    /// </summary>
+    /// <param name="synapseConnection">The connection whose gap just closed.</param>
+    /// <param name="payload">The reliable payload that closed the gap.</param>
+    /// <param name="nextPayload">The first buffered payload after the gap.</param>
+    private void DeliverReorderedBatch(SynapseConnection synapseConnection, ArraySegment<byte> payload, ArraySegment<byte> nextPayload)
+    {
         /* This packet closed a gap, so drain everything now contiguous. The batch is assembled before any handler
          * runs, so the reorder buffer and sequence are fully settled if a callback re-enters the engine. */
-        List<ArraySegment<byte>> toDeliver = ListPool<ArraySegment<byte>>.Rent();
+        List<ArraySegment<byte>> toDeliver = _reorderedBatch ??= ListPool<ArraySegment<byte>>.Rent();
         toDeliver.Add(payload);
 
         do
         {
-            synapseConnection.ReorderBuffer.Remove(synapseConnection.NextExpectedSequence);
             synapseConnection.ReorderBufferByteCount -= (uint)nextPayload.Count;
             synapseConnection.NextExpectedSequence++;
             toDeliver.Add(nextPayload);
         }
-        while (synapseConnection.ReorderBuffer.TryGetValue(synapseConnection.NextExpectedSequence, out nextPayload));
+        while (synapseConnection.ReorderBuffer.Count > 0 && synapseConnection.ReorderBuffer.Remove(synapseConnection.NextExpectedSequence, out nextPayload));
 
-        // Deliver after the sequence/reorder bookkeeping is done so user handlers may safely re-enter the engine
-        // (e.g. SendReliable) from within the callback. No lock is needed. The engine is single-threaded.
+        // The batch owns each rental until the manager takes it. A callback can stop the engine or disconnect this peer.
+        int nextIndex = 0;
         try
         {
-            foreach (ArraySegment<byte> deliverPayload in toDeliver)
-                PayloadDelivered?.Invoke(synapseConnection, deliverPayload, isReliable, isPayloadRented: true);
+            while (nextIndex < toDeliver.Count && IsRunning && !synapseConnection.IsTornDown)
+            {
+                ArraySegment<byte> current = toDeliver[nextIndex++];
+                PayloadDelivered?.Invoke(synapseConnection, current, isReliable: true, isPayloadRented: true);
+            }
         }
         finally
         {
-            ListPool<ArraySegment<byte>>.Return(toDeliver);
+            // The manager returns the current payload even when a listener throws. Only the unclaimed tail remains here.
+            for (; nextIndex < toDeliver.Count; nextIndex++)
+                TrackedArrayPool<byte>.Return(toDeliver[nextIndex].Array!);
+
+            toDeliver.Clear();
         }
     }
 
