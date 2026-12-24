@@ -198,7 +198,7 @@ With `ReceivedPayloadCopyEnabled` set to false, an unsegmented unreliable payloa
 
 | Field | Default | Meaning |
 |---|---|---|
-| `MaximumPendingPackets` | 256 | Unacknowledged reliable messages per connection; the next reliable send throws |
+| `MaximumPendingPackets` | 256 | Unacknowledged reliable messages per connection. A send beyond the limit returns `SendResult.Dropped`. |
 | `ResendMilliseconds` | 250 | Retransmit interval |
 | `MaximumRetries` | 10 | Retransmits before the message is dropped and `ReliableExhausted` is raised |
 | `AckBatchingEnabled` | `true` | Coalesce acknowledgements and flush them once per `Poll` |
