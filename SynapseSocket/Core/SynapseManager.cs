@@ -29,8 +29,8 @@ public sealed partial class SynapseManager : IDisposable
     /// </summary>
     public event PacketReceivedHandler? PacketReceived;
     /// <summary>
-    /// Raised after a payload has been transmitted on the wire, or, while <see cref="SendThrottleConfig.Enabled"/>, once the
-    /// send throttle has accepted it into the send queue. Not raised for a payload the throttle dropped.
+    /// Raised once per accepted application message, including messages waiting in an outbound batch
+    /// or the send throttle. Flushing a batch does not raise the event again.
     /// </summary>
     public event PacketSentHandler? PacketSent;
     /// <summary>
@@ -449,7 +449,7 @@ public sealed partial class SynapseManager : IDisposable
 
     /// <summary>
     /// Pumps the engine: receives and dispatches all buffered datagrams, advances NAT hole-punching, runs
-    /// maintenance (keep-alive, timeout, reliable retransmit, segment timeout), and flushes batched ACKs.
+    /// maintenance (keep-alive, timeout, reliable retransmit, segment timeout), and flushes application batches and ACKs.
     /// The host must call this regularly (e.g. once per frame) on the same thread it uses for sends. Received
     /// payloads are delivered via the <see cref="PacketReceived"/> event synchronously during this call.
     /// </summary>
@@ -491,6 +491,9 @@ public sealed partial class SynapseManager : IDisposable
             // 3b. Send what each connection's send throttle now releases.
             if (_isSendThrottleEnabled)
                 ReleaseQueuedSends(nowTicks);
+
+            if (_hasPendingBatches && IsRunning)
+                FlushBatches();
 
             // 4. Flush batched outbound ACKs.
             if (_isAckBatchingEnabled)
@@ -653,7 +656,8 @@ public sealed partial class SynapseManager : IDisposable
     }
 
     /// <summary>
-    /// Sends an unreliable payload on the given connection.
+    /// Sends a payload immediately on the selected channel, subject to the send throttle.
+    /// Submits earlier batches on this connection first. For multiple small messages, see <see cref="SendBatched"/>.
     /// When the payload exceeds the MTU, behaviour is controlled by <see cref="SegmentConfig.UnreliableMode"/>:
     /// <list type="bullet">
     /// <item><see cref="UnreliableSegmentMode.Disabled"/>: throws.</item>
@@ -680,6 +684,10 @@ public sealed partial class SynapseManager : IDisposable
          * too, since every reliable send would put its close off again. */
         if (synapseConnection.IsTornDown || synapseConnection.IsClosing)
             throw new InvalidOperationException("Cannot send on a connection that has been closed.");
+
+        // An immediate send must not take the sequence of an earlier batched message.
+        if (_hasPendingBatches)
+            FlushConnectionBatches(synapseConnection);
 
         // A connection whose data packets carry the session token, or may once its handshake is answered, fits that much less in one packet.
         int maximumPayloadSize = MaximumPayloadSize - synapseConnection.DataSessionTokenReservedSize;
@@ -801,6 +809,9 @@ public sealed partial class SynapseManager : IDisposable
     /// </remarks>
     public void DisconnectAfterDelivery(SynapseConnection synapseConnection)
     {
+        if (_hasPendingBatches && !synapseConnection.IsTornDown)
+            FlushConnectionBatches(synapseConnection);
+
         if (synapseConnection.IsTornDown || synapseConnection.PendingReliableQueue.Count == 0)
         {
             Disconnect(synapseConnection);

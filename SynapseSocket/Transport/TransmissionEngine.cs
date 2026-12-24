@@ -72,7 +72,7 @@ public sealed partial class TransmissionEngine
     /// </summary>
     private readonly SendQueueFullAction _sendQueueFullAction;
     /// <summary>
-    /// The protocol version every handshake this engine sends ends with: <see cref="PacketHeader.SessionTokenVersion"/>, with
+    /// The handshake advertises session tokens and batching, with
     /// <see cref="PacketHeader.DataSessionTokenFlag"/> set while <see cref="SecurityConfig.DataSessionTokenEnabled"/> is on.
     /// </summary>
     private readonly byte _handshakeVersion;
@@ -151,7 +151,10 @@ public sealed partial class TransmissionEngine
         // Never below one datagram, so a full queue can always make room for the next one by sending what it holds.
         _maximumQueuedBytes = (int)Math.Min(Math.Max(sendThrottleConfig.MaximumQueuedBytes, config.MaximumTransmissionUnit), int.MaxValue);
         _sendQueueFullAction = sendThrottleConfig.QueueFullAction;
-        _handshakeVersion = config.Security.DataSessionTokenEnabled ? (byte)(PacketHeader.SessionTokenVersion | PacketHeader.DataSessionTokenFlag) : PacketHeader.SessionTokenVersion;
+        _handshakeVersion = PacketHeader.SessionTokenVersion | PacketHeader.BatchingFlag;
+
+        if (config.Security.DataSessionTokenEnabled)
+            _handshakeVersion |= PacketHeader.DataSessionTokenFlag;
 
         // Sized for the largest packet the engine can legally frame plus the headroom the transform reserved,
         // so a transformed packet never runs out of destination.
@@ -211,16 +214,17 @@ public sealed partial class TransmissionEngine
     /// </summary>
     /// <param name="synapseConnection">The target connection.</param>
     /// <param name="payload">The application payload to send.</param>
+    /// <param name="isBatch">Whether the payload contains multiple length-prefixed messages.</param>
     /// <returns>Whether the packet was sent, queued, or dropped.</returns>
     /// <remarks>
     /// Only a session that knows its peer's token ends the packet with it. Unreliable data sent while the session waits on its handshake
     /// carries none, and a peer requiring data session tokens drops it.
     /// </remarks>
-    internal SendResult SendUnreliableUnsegmented(SynapseConnection synapseConnection, ArraySegment<byte> payload)
+    internal SendResult SendUnreliableUnsegmented(SynapseConnection synapseConnection, ArraySegment<byte> payload, bool isBatch = false)
     {
-        const PacketType Type = PacketType.None;
+        PacketType type = isBatch ? PacketType.Batch : PacketType.None;
         bool isSessionTokenAppended = synapseConnection.DataSessionTokenState is DataSessionTokenState.Enabled;
-        int packetLength = PacketHeader.ComputeHeaderSize(Type) + payload.Count;
+        int packetLength = PacketHeader.ComputeHeaderSize(type) + payload.Count;
         int totalLength = isSessionTokenAppended ? packetLength + PacketHeader.SessionTokenSize : packetLength;
 
         if (_isSendThrottleEnabled)
@@ -234,7 +238,7 @@ public sealed partial class TransmissionEngine
             {
                 SendThrottle sendThrottle = synapseConnection.SendThrottle;
                 ArraySegment<byte> reservedSegment = sendThrottle.Reserve(totalLength);
-                int queuedLength = BuildDataPacket(reservedSegment.AsSpan(), Type, sequence: 0, payload.AsSpan(), synapseConnection, isSessionTokenAppended);
+                int queuedLength = BuildDataPacket(reservedSegment.AsSpan(), type, sequence: 0, payload.AsSpan(), synapseConnection, isSessionTokenAppended);
                 sendThrottle.EnqueueReserved(queuedLength);
 
                 return SendResult.Queued;
@@ -244,7 +248,7 @@ public sealed partial class TransmissionEngine
         byte[] rentedBuffer = TrackedArrayPool<byte>.Rent(totalLength);
         try
         {
-            int written = BuildDataPacket(rentedBuffer.AsSpan(), Type, sequence: 0, payload.AsSpan(), synapseConnection, isSessionTokenAppended);
+            int written = BuildDataPacket(rentedBuffer.AsSpan(), type, sequence: 0, payload.AsSpan(), synapseConnection, isSessionTokenAppended);
             SendToConnection(new(rentedBuffer, 0, written), synapseConnection);
         }
         finally
@@ -263,17 +267,18 @@ public sealed partial class TransmissionEngine
     /// </summary>
     /// <param name="synapseConnection">The target connection.</param>
     /// <param name="payload">The application payload to send reliably.</param>
+    /// <param name="isBatch">Whether the payload contains multiple length-prefixed messages.</param>
     /// <returns>Whether the packet was sent, queued, or dropped. A dropped packet never took a sequence number.</returns>
-    internal SendResult SendReliableUnsegmented(SynapseConnection synapseConnection, ArraySegment<byte> payload)
+    internal SendResult SendReliableUnsegmented(SynapseConnection synapseConnection, ArraySegment<byte> payload, bool isBatch = false)
     {
         /* Refused with a result rather than an exception: a peer that stops acknowledging fills the backlog, and an exception would then
          * be thrown, allocated and usually logged on every reliable send to it until the retry limit drops it. */
         if (synapseConnection.PendingReliableQueue.Count >= _config.Reliable.MaximumPendingPackets)
             return SendResult.Dropped;
 
-        const PacketType Type = PacketType.Reliable;
+        PacketType type = isBatch ? PacketType.ReliableBatch : PacketType.Reliable;
         bool isSessionTokenAppended = synapseConnection.DataSessionTokenState is DataSessionTokenState.Enabled;
-        int packetLength = PacketHeader.ComputeHeaderSize(Type) + payload.Count;
+        int packetLength = PacketHeader.ComputeHeaderSize(type) + payload.Count;
         int totalLength = isSessionTokenAppended ? packetLength + PacketHeader.SessionTokenSize : packetLength;
         long nowTicks = Clock.Ticks;
         SendResult sendResult = SendResult.Sent;
@@ -292,7 +297,7 @@ public sealed partial class TransmissionEngine
         /* The room for the token is kept even while the session waits on its handshake, when the token is not written, so it can be written
          * once the session is established and the resends carry it. */
         byte[] packetBuffer = TrackedArrayPool<byte>.Rent(packetLength + synapseConnection.DataSessionTokenReservedSize);
-        int written = BuildDataPacket(packetBuffer.AsSpan(), Type, sequence, payload.AsSpan(), synapseConnection, isSessionTokenAppended);
+        int written = BuildDataPacket(packetBuffer.AsSpan(), type, sequence, payload.AsSpan(), synapseConnection, isSessionTokenAppended);
 
         List<ArraySegment<byte>> segments = ListPool<ArraySegment<byte>>.Rent();
         segments.Add(new(packetBuffer, 0, written));
@@ -606,6 +611,27 @@ public sealed partial class TransmissionEngine
     }
 
     /// <summary>
+    /// Checks that a throttle which refuses new packets can still hold both pending batches.
+    /// Each open batch reserves one header and any negotiated session token.
+    /// </summary>
+    internal bool HasRoomForBatches(SynapseConnection synapseConnection, int reliableLength, int unreliableLength)
+    {
+        if (_sendQueueFullAction is not SendQueueFullAction.DropNewest)
+            return true;
+
+        int overhead = PacketHeader.TypeSize + synapseConnection.DataSessionTokenReservedSize;
+        long bytes = synapseConnection.SendThrottle.QueuedBytes;
+
+        if (reliableLength > 0)
+            bytes += reliableLength + overhead + PacketHeader.SequenceSize;
+
+        if (unreliableLength > 0)
+            bytes += unreliableLength + overhead;
+
+        return bytes <= _maximumQueuedBytes;
+    }
+
+    /// <summary>
     /// Decides whether a datagram for a connection leaves now, waits in the connection's send queue, or is dropped. Under
     /// <see cref="SendQueueFullAction.SendOldest"/> a full queue first sends its oldest datagrams immediately until this one fits.
     /// </summary>
@@ -902,7 +928,7 @@ public sealed partial class TransmissionEngine
     /// <see cref="SynapseConnection.RemoteSessionToken"/> when <paramref name="isSessionTokenAppended"/>.
     /// </summary>
     /// <param name="destination">Where the packet is built, with room for the token when it is appended.</param>
-    /// <param name="type"><see cref="PacketType.None"/> or <see cref="PacketType.Reliable"/>.</param>
+    /// <param name="type">The ordinary or batched packet type for the selected delivery mode.</param>
     /// <param name="sequence">The reliable sequence, written only when <paramref name="type"/> carries one.</param>
     /// <param name="payload">The application payload.</param>
     /// <param name="synapseConnection">The connection the packet is for.</param>

@@ -124,6 +124,21 @@ public sealed partial class SynapseConnection : IPoolResettable
     [PoolResettableMember]
     internal readonly Queue<ushort> PendingAcks = new();
     /// <summary>
+    /// Whether the remote handshake advertised support for length-prefixed batches.
+    /// </summary>
+    [PoolResettableMember]
+    internal bool IsBatchingSupported;
+    /// <summary>
+    /// Reliable messages awaiting the next outbound flush.
+    /// </summary>
+    [PoolResettableMember]
+    internal SendBatch ReliableBatch;
+    /// <summary>
+    /// Unreliable messages awaiting the next outbound flush.
+    /// </summary>
+    [PoolResettableMember]
+    internal SendBatch UnreliableBatch;
+    /// <summary>
     /// Out-of-order reliable packets awaiting delivery.
     /// </summary>
     /// <remarks>
@@ -134,7 +149,7 @@ public sealed partial class SynapseConnection : IPoolResettable
     /// no measurable gain at this size.
     /// </remarks>
     [PoolResettableMember]
-    internal readonly Dictionary<ushort, ArraySegment<byte>> ReorderBuffer = [];
+    internal readonly Dictionary<ushort, (ArraySegment<byte> Payload, bool IsBatch)> ReorderBuffer = [];
     /// <summary>
     /// Send-side splitter, rented from <see cref="CodeBoost.Performance.ResettableObjectPool{T}"/>
     /// on the first segmented send and returned to the pool on disconnect.
@@ -280,13 +295,16 @@ public sealed partial class SynapseConnection : IPoolResettable
         // Cleared before the pending reliables below, because a queued reliable datagram points into a pending reliable's buffer.
         SendThrottle.Clear();
         PendingAcks.Clear();
+        ReliableBatch.Clear();
+        UnreliableBatch.Clear();
+        IsBatchingSupported = false;
 
         foreach (KeyValuePair<ushort, PendingReliable> entry in PendingReliableQueue)
             ReleasePendingReliable(entry.Value);
 
         PendingReliableQueue.Clear();
 
-        foreach (ArraySegment<byte> reorderSegment in ReorderBuffer.Values)
+        foreach ((ArraySegment<byte> reorderSegment, _) in ReorderBuffer.Values)
             reorderSegment.ReturnToTrackedArrayPool();
 
         ReorderBuffer.Clear();

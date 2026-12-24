@@ -80,7 +80,7 @@ internal static class Program
         // Pump until the handshake completes (server handshake-ack arrives back).
         Pump(server, client, () => clientConnected, 2000);
 
-        // Releases happen only while the engines are pumped, so one check covers the three sends.
+        // Releases happen only while the engines are pumped, so one check covers these sends.
         if (synapseConnection is not null)
         {
             // Send a reliable hello.
@@ -90,9 +90,10 @@ internal static class Program
             byte[] fragmentedPayload = new byte[2500];
             client.Send(synapseConnection, fragmentedPayload, isReliable: false);
 
-            // Send an unreliable ping.
+            // The next Poll sends both pings together. FlushBatches can also send them before Poll.
             byte[] pingPayload = Encoding.UTF8.GetBytes("Ping from client (unreliable)");
-            client.Send(synapseConnection, pingPayload, isReliable: false);
+            client.SendBatched(synapseConnection, pingPayload, isReliable: false);
+            client.SendBatched(synapseConnection, Encoding.UTF8.GetBytes("Second ping"), isReliable: false);
         }
 
         // Pump until an echo arrives.

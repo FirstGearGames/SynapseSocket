@@ -133,7 +133,8 @@ public sealed class SynapseConfig
     /// <see cref="System.ArraySegment{T}.Count"/> are the leading packet-type byte and the residue of earlier datagrams, so
     /// a handler that reads <see cref="System.ArraySegment{T}.Array"/> wholesale instead of honouring the offset and count
     /// sees the wrong bytes. Set this to false once the receiving handlers are known to respect both.
-    /// Note: reliable and segmented receives always copy internally regardless of this setting.
+    /// Reliable and segmented receives always copy internally. With copying disabled, messages in a batch
+    /// borrow slices of the shared packet for the duration of each callback, including reliable batches.
     /// </remarks>
     public bool ReceivedPayloadCopyEnabled = true;
     /// <summary>

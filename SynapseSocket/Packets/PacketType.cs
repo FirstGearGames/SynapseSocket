@@ -5,7 +5,7 @@ namespace SynapseSocket.Packets;
 /// Encoded as the first byte of every packet header.
 /// Optional header fields follow based on type:
 /// <list type="bullet">
-/// <item><see cref="Reliable"/>, <see cref="Ack"/>, <see cref="ReliableSegmented"/>: sequence number (2 bytes LE).</item>
+/// <item><see cref="Reliable"/>, <see cref="ReliableBatch"/>, <see cref="Ack"/>, <see cref="ReliableSegmented"/>: sequence number (2 bytes LE).</item>
 /// <item><see cref="Segmented"/>: segment ID (2 bytes LE), segment index (1 byte), segment count (1 byte).</item>
 /// <item><see cref="ReliableSegmented"/>: sequence number, then segment fields.</item>
 /// </list>
@@ -14,10 +14,10 @@ namespace SynapseSocket.Packets;
 /// Between two peers that both advertise session tokens in their handshakes, <see cref="Ack"/>, <see cref="SegmentAck"/>,
 /// <see cref="KeepAlive"/> and <see cref="Disconnect"/> end with the receiver's 4-byte session token. Between two peers whose
 /// handshakes both set <see cref="PacketHeader.DataSessionTokenFlag"/>, <see cref="None"/>, <see cref="Reliable"/>,
-/// <see cref="Segmented"/> and <see cref="ReliableSegmented"/> end with it too.
+/// <see cref="Batch"/>, <see cref="ReliableBatch"/>, <see cref="Segmented"/> and <see cref="ReliableSegmented"/> end with it too.
 /// </para>
 /// <para>
-/// Byte values strictly greater than <see cref="SegmentAck"/> are reserved for external protocols
+/// Byte values strictly greater than <see cref="ReliableBatch"/> are reserved for external protocols
 /// that piggyback on the Synapse UDP socket via <c>SynapseManager.UnknownPacketReceived</c>.
 /// </para>
 /// <para>
@@ -85,5 +85,15 @@ public enum PacketType : byte
     /// bitmap of which segment indices the receiver already holds. Lets the sender retransmit only what is
     /// missing instead of the whole message.
     /// </summary>
-    SegmentAck = 10
+    SegmentAck = 10,
+
+    /// <summary>
+    /// Unreliable messages, each prefixed with its little-endian 16-bit byte length.
+    /// </summary>
+    Batch = 11,
+
+    /// <summary>
+    /// A batch whose messages share one reliable sequence and acknowledgement.
+    /// </summary>
+    ReliableBatch = 12
 }

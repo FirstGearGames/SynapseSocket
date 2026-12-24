@@ -96,7 +96,7 @@ One call to `Poll()` does this, in order:
 3. Advances pending NAT hole punches.
 4. Runs maintenance on every connection: keep-alives, idle and handshake timeouts, handshake retries, reliable retransmission, segment-assembly timeouts.
 5. Sends what each connection's send throttle now releases, when `SendThrottle.Enabled` is set.
-6. Flushes batched acknowledgements.
+6. Sends pending application batches and then flushes batched acknowledgements.
 7. Sends anything queued with `EnqueueRaw` from other threads.
 8. Releases packets the latency simulator was holding back.
 9. Releases the pooled buffers held by connections closed since the previous poll, including any closed by `Disconnect` or `Connect` between polls, raises `ConnectionReleased` for each, and then returns each connection object to the pool.
@@ -116,7 +116,7 @@ Call it regularly, on the thread that calls `Send`: once per frame in a game loo
 | `ConnectionReleased` | A closed connection's pooled buffers have been released. Drop every reference you kept to the connection in this handler: once the handlers return, the object goes back to a pool shared by every `SynapseManager` on the thread, and the next `Connect` or inbound handshake may be handed the same object for a different peer. Raised once per connection: at the end of the `Poll` that closed it, straight after `ConnectionClosed` on the replaced side of a reconnect (the object is not pooled then, but goes straight on as the new session), and for every open connection on `Stop` or `Dispose`, which raise no `ConnectionClosed` |
 | `ConnectionFailed` | A connection never happened; see [Connections](#connections) |
 | `PacketReceived` | A payload arrives, reassembled if it was segmented |
-| `PacketSent` | Synchronously inside `Send`, once per call |
+| `PacketSent` | Synchronously inside `Send` or `SendBatched`, once per accepted application message |
 | `ViolationDetected` | The security pipeline flags a peer. It also fires on every idle or handshake timeout (`Timeout`), when reliable retries run out (`ReliableExhausted`), and when a peer disconnects cleanly (`PeerDisconnect`), so not every violation is an attack. The handler's return value decides the response. See [Violations and bans](#violations-and-bans) |
 | `UnknownPacketReceived` | A datagram with an unrecognised type byte arrives and `Security.UnknownPacketsEnabled` is true |
 | `UnhandledException` | The engine's own work in `Poll` throws, or a `PacketReceived` or `UnknownPacketReceived` handler does |
@@ -131,6 +131,18 @@ Call it regularly, on the thread that calls `Send`: once per frame in a game loo
 
 - **Reliable:** acknowledged, retransmitted every `Reliable.ResendMilliseconds` (250 ms) up to `Reliable.MaximumRetries` (10) times, delivered in order. Exhausting the retries drops the message and raises a `ReliableExhausted` violation whose default action, `Kick`, closes the connection locally without sending a disconnect packet. The message is gone whatever the handler returns. If the peer never received it, keeping the peer with `Ignore` or `Drop` stalls its reliable stream: the peer holds every later reliable message undelivered while it waits for the lost one, and once more than `Security.MaximumOutOfOrderReliablePackets` (64) are waiting it raises an `Oversized` violation and drops the connection. Messages that would take it past its held-byte budget are dropped unacknowledged before that, so the sender resends them until its retries run out.
 - **Unreliable:** sent once, with no acknowledgement and no ordering.
+
+Use `Send` when the payload is ready to go, including when your application already combines messages. Use `SendBatched` to combine small messages for the same peer and delivery mode. Each call copies its payload and returns `Queued` when buffered. The receiver gets one `PacketReceived` per message.
+
+```csharp
+client.SendBatched(connection, firstPayload, isReliable: true);
+client.SendBatched(connection, secondPayload, isReliable: true);
+client.Poll(); // Receives, runs maintenance and sends pending batches.
+```
+
+`FlushBatches()` submits just the pending outbound batches, without receiving or advancing timers. The send throttle still applies. An immediate `Send` first submits earlier batches for that connection. A message that would overflow a batch flushes that batch before starting another. A single message uses its ordinary packet format. Larger messages follow the usual segmentation rules. `DisconnectAfterDelivery` submits pending batches before waiting for reliable delivery. Immediate disconnect discards unsent messages.
+
+A batch uses two bytes per message for its length. Reliable messages in it share a sequence, acknowledgement and retransmission. Handshake bit `0x40` advertises support. Before negotiation and with older peers, `SendBatched` falls back to `Send`. Packet types 11 and 12 now belong to SynapseSocket. External protocols on the same socket must start above `PacketHeader.HighestPacketTypeByte`.
 
 A single unsegmented packet carries `MaximumPayloadSize` bytes, which is the MTU less 3 bytes of header: **1197 at the default 1200 MTU**. Larger payloads are split automatically and reassembled on arrival. Each segment carries the MTU less its header, 7 bytes for a reliable segment and 5 for an unreliable one, and a message may use at most 255 segments, or `Segment.MaximumSegments` when that is set. At the default MTU that caps a message at 304,215 bytes as reliable segments and 304,725 bytes as unreliable ones; a larger payload makes `Send` throw `InvalidOperationException`. A connection whose data packets carry the [session token](#session-tokens) fits 4 bytes less in every packet: 1193 bytes unsegmented, and at most 303,195 bytes as reliable segments and 303,705 as unreliable ones. **Check the size before sending rather than catching that exception.** A reliable send, or an unreliable one under `SegmentReliable`, has already used up a reliable sequence number when it throws, so it stalls the peer's reliable stream exactly as a lost message does.
 

@@ -18,6 +18,7 @@ using SynapseSocket.Packets;
 using SynapseSocket.Security;
 using SynapseSocket.Core.Configuration;
 using SynapseSocket.Core.Events;
+using ReliablePayload = (System.ArraySegment<byte> Payload, bool IsBatch);
 
 namespace SynapseSocket.Transport;
 
@@ -415,7 +416,7 @@ internal sealed partial class IngressEngine
     /// Holds a contiguous batch while its callbacks run. Only the active drain can use it. The first gap rents
     /// the list, each batch clears its references, and the stopped engine returns the list after the drain exits.
     /// </summary>
-    private List<ArraySegment<byte>>? _reorderedBatch;
+    private List<ReliablePayload>? _reorderedBatch;
     /// <summary>
     /// Caller-owned sockaddr the native receive fills per datagram, reused for the engine's lifetime. Replaces the
     /// SocketAddress, IPEndPoint and IPAddress that the managed any-sender receive creates every time.
@@ -576,7 +577,7 @@ internal sealed partial class IngressEngine
         }
 
         if (_reorderedBatch is not null)
-            ListPool<ArraySegment<byte>>.ReturnAndNullifyReference(ref _reorderedBatch);
+            ListPool<ReliablePayload>.ReturnAndNullifyReference(ref _reorderedBatch);
 
         // The manager builds fresh ingress engines on every Start, so a stopped engine is never reused.
         _natChallengeHmac.Dispose();
@@ -1003,7 +1004,26 @@ internal sealed partial class IngressEngine
             return;
         }
 
-        if (type == PacketType.Reliable)
+        if (type is PacketType.Batch or PacketType.ReliableBatch)
+        {
+            ArraySegment<byte> batch = new(buffer, headerSize, payloadLength);
+
+            // Reject the entire datagram before delivering a prefix or acknowledging a malformed sequence.
+            if (!synapseConnection.IsBatchingSupported || length > _effectiveMaximumTransmissionUnit || !IsValidBatch(batch.AsSpan()))
+            {
+                _telemetry.OnSecurityDroppedReceived();
+                return;
+            }
+
+            if (type is PacketType.ReliableBatch)
+                ProcessReliablePacket(batch, length, fromEndPoint, synapseConnection, sequence, isBatch: true);
+            else
+                DeliverBatch(synapseConnection, batch, isReliable: false);
+
+            return;
+        }
+
+        if (type is PacketType.Reliable)
         {
             ProcessReliablePacket(new(buffer, headerSize, payloadLength), length, fromEndPoint, synapseConnection, sequence);
             return;
@@ -1154,7 +1174,8 @@ internal sealed partial class IngressEngine
     /// <param name="fromEndPoint">The endpoint that sent the datagram.</param>
     /// <param name="synapseConnection">The connection that received the datagram.</param>
     /// <param name="sequence">The reliable sequence of the message.</param>
-    private void ProcessReliablePacket(ArraySegment<byte> payload, int length, IPEndPoint fromEndPoint, SynapseConnection synapseConnection, ushort sequence)
+    /// <param name="isBatch">Whether this sequence carries multiple messages.</param>
+    private void ProcessReliablePacket(ArraySegment<byte> payload, int length, IPEndPoint fromEndPoint, SynapseConnection synapseConnection, ushort sequence, bool isBatch = false)
     {
         /* An out-of-order packet is held until its gap fills, so it has to fit the budget before it is acknowledged. One that
          * does not is dropped unacknowledged, and the sender resends it once the gap has drained. */
@@ -1166,7 +1187,7 @@ internal sealed partial class IngressEngine
 
         byte[] payloadBuffer = TrackedArrayPool<byte>.Rent(payload.Count);
         payload.AsSpan().CopyTo(payloadBuffer);
-        DeliverOrdered(synapseConnection, sequence, new(payloadBuffer, 0, payload.Count));
+        DeliverOrdered(synapseConnection, sequence, new(payloadBuffer, 0, payload.Count), isBatch);
     }
 
     /// <summary>
@@ -1418,12 +1439,13 @@ internal sealed partial class IngressEngine
     /// <param name="synapseConnection">The connection the payload belongs to.</param>
     /// <param name="sequence">The sequence number of the arriving packet.</param>
     /// <param name="payload">The payload bytes to deliver.</param>
+    /// <param name="isBatch">Whether this sequence carries multiple messages.</param>
     /// <remarks>
     /// Every payload reaching this method is backed by a buffer rented from <see cref="TrackedArrayPool{T0}"/>, whether it
     /// arrived unsegmented, was reassembled, or was held in the reorder buffer. Ownership therefore always transfers to
     /// the delivery, and the buffer is returned here on each path that drops a payload instead of delivering it.
     /// </remarks>
-    private void DeliverOrdered(SynapseConnection synapseConnection, ushort sequence, ArraySegment<byte> payload)
+    private void DeliverOrdered(SynapseConnection synapseConnection, ushort sequence, ArraySegment<byte> payload, bool isBatch = false)
     {
         // Only complete messages within budget arrive here. A retransmission still needs its acknowledgement.
         EnqueueOrSendAck(synapseConnection, sequence);
@@ -1452,7 +1474,7 @@ internal sealed partial class IngressEngine
                 return;
             }
 
-            if (synapseConnection.ReorderBuffer.TryAdd(sequence, payload))
+            if (synapseConnection.ReorderBuffer.TryAdd(sequence, (payload, isBatch)))
                 synapseConnection.ReorderBufferByteCount += (uint)payload.Count;
             else if (payload.Array is not null)
                 TrackedArrayPool<byte>.Return(payload.Array);
@@ -1463,13 +1485,13 @@ internal sealed partial class IngressEngine
         synapseConnection.NextExpectedSequence++;
 
         // Most arrivals have nothing waiting behind them. When a gap closes, take the next payload in one lookup.
-        if (synapseConnection.ReorderBuffer.Count == 0 || !synapseConnection.ReorderBuffer.Remove(synapseConnection.NextExpectedSequence, out ArraySegment<byte> nextPayload))
+        if (synapseConnection.ReorderBuffer.Count == 0 || !synapseConnection.ReorderBuffer.Remove(synapseConnection.NextExpectedSequence, out ReliablePayload nextPayload))
         {
-            PayloadDelivered?.Invoke(synapseConnection, payload, isReliable: true, isPayloadRented: true);
+            DeliverReliable(synapseConnection, (payload, isBatch));
             return;
         }
 
-        DeliverReorderedBatch(synapseConnection, payload, nextPayload);
+        DeliverReorderedBatch(synapseConnection, (payload, isBatch), nextPayload);
     }
 
     /// <summary>
@@ -1478,16 +1500,16 @@ internal sealed partial class IngressEngine
     /// <param name="synapseConnection">The connection whose gap just closed.</param>
     /// <param name="payload">The reliable payload that closed the gap.</param>
     /// <param name="nextPayload">The first buffered payload after the gap.</param>
-    private void DeliverReorderedBatch(SynapseConnection synapseConnection, ArraySegment<byte> payload, ArraySegment<byte> nextPayload)
+    private void DeliverReorderedBatch(SynapseConnection synapseConnection, ReliablePayload payload, ReliablePayload nextPayload)
     {
         /* This packet closed a gap, so drain everything now contiguous. The batch is assembled before any handler
          * runs, so the reorder buffer and sequence are fully settled if a callback re-enters the engine. */
-        List<ArraySegment<byte>> toDeliver = _reorderedBatch ??= ListPool<ArraySegment<byte>>.Rent();
+        List<ReliablePayload> toDeliver = _reorderedBatch ??= ListPool<ReliablePayload>.Rent();
         toDeliver.Add(payload);
 
         do
         {
-            synapseConnection.ReorderBufferByteCount -= (uint)nextPayload.Count;
+            synapseConnection.ReorderBufferByteCount -= (uint)nextPayload.Payload.Count;
             synapseConnection.NextExpectedSequence++;
             toDeliver.Add(nextPayload);
         }
@@ -1499,15 +1521,14 @@ internal sealed partial class IngressEngine
         {
             while (nextIndex < toDeliver.Count && IsRunning && !synapseConnection.IsTornDown)
             {
-                ArraySegment<byte> current = toDeliver[nextIndex++];
-                PayloadDelivered?.Invoke(synapseConnection, current, isReliable: true, isPayloadRented: true);
+                DeliverReliable(synapseConnection, toDeliver[nextIndex++]);
             }
         }
         finally
         {
             // The manager returns the current payload even when a listener throws. Only the unclaimed tail remains here.
             for (; nextIndex < toDeliver.Count; nextIndex++)
-                TrackedArrayPool<byte>.Return(toDeliver[nextIndex].Array!);
+                TrackedArrayPool<byte>.Return(toDeliver[nextIndex].Payload.Array!);
 
             toDeliver.Clear();
         }
@@ -1686,6 +1707,7 @@ internal sealed partial class IngressEngine
              * only when this side asks for that and the handshake does too, a proof carrying back the version of the handshake it answers. */
             DataSessionTokenState previousDataSessionTokenState = synapseConnection.DataSessionTokenState;
 
+            synapseConnection.IsBatchingSupported = PacketHeader.IsSessionTokenAdvertised(handshakePayload) && (handshakePayload[^1] & PacketHeader.BatchingFlag) != 0;
             synapseConnection.RemoteSessionToken = BinaryPrimitives.ReadUInt32LittleEndian(handshakePayload);
             synapseConnection.SessionTokenState = PacketHeader.IsSessionTokenAdvertised(handshakePayload) ? SessionTokenState.Supported : SessionTokenState.Unsupported;
             synapseConnection.DataSessionTokenState = _dataSessionTokenEnabled && PacketHeader.IsDataSessionTokenAdvertised(handshakePayload) ? DataSessionTokenState.Enabled : DataSessionTokenState.Disabled;

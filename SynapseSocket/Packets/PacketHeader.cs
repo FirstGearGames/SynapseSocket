@@ -7,7 +7,7 @@ namespace SynapseSocket.Packets;
 /// Wire-format header helpers for Synapse packets.
 /// Layout:
 ///   [0]      : PacketType (1 byte)
-///   [1..2]   : Sequence number (UInt16, little-endian), only for <see cref="PacketType.Reliable"/>, <see cref="PacketType.Ack"/>, <see cref="PacketType.ReliableSegmented"/>
+///   [1..2]   : Sequence number (UInt16, little-endian), only for <see cref="PacketType.Reliable"/>, <see cref="PacketType.ReliableBatch"/>, <see cref="PacketType.Ack"/>, <see cref="PacketType.ReliableSegmented"/>
 ///   [3..4]   : Segment Id (UInt16), only for <see cref="PacketType.Segmented"/> and <see cref="PacketType.ReliableSegmented"/>
 ///   [5]      : Segment Index (Byte), only for <see cref="PacketType.Segmented"/> and <see cref="PacketType.ReliableSegmented"/>
 ///   [6]      : Segment Count (Byte), only for <see cref="PacketType.Segmented"/> and <see cref="PacketType.ReliableSegmented"/>
@@ -29,7 +29,7 @@ public static class PacketHeader
     /// packet transform. This is the single boundary every such check shares, so it moves with the enum rather than
     /// being hard-coded against whichever member happened to be last when a check was written.
     /// </summary>
-    public const byte HighestPacketTypeByte = (byte)PacketType.SegmentAck;
+    public const byte HighestPacketTypeByte = (byte)PacketType.ReliableBatch;
 
     /// <summary>
     /// Size in bytes of the reliable sequence field when present.
@@ -87,7 +87,7 @@ public static class PacketHeader
     public const int HandshakeVersionSize = 1;
 
     /// <summary>
-    /// The protocol version this engine ends its handshakes with, with <see cref="DataSessionTokenFlag"/> set while
+    /// The base handshake version. This engine also sets <see cref="BatchingFlag"/> and adds <see cref="DataSessionTokenFlag"/> while
     /// <see cref="SynapseSocket.Core.Configuration.SecurityConfig.DataSessionTokenEnabled"/> is on. Version 1 and later carry session
     /// tokens: a peer whose handshake carries one of them ends every <see cref="PacketType.Disconnect"/>, <see cref="PacketType.KeepAlive"/>,
     /// <see cref="PacketType.Ack"/> and <see cref="PacketType.SegmentAck"/> it sends with the session token, when the handshake it accepted
@@ -105,6 +105,10 @@ public static class PacketHeader
     /// </para>
     /// </summary>
     public const byte DataSessionTokenFlag = 0x80;
+    /// <summary>
+    /// Indicates that the peer can unpack multiple messages from a data packet.
+    /// </summary>
+    internal const byte BatchingFlag = 0x40;
 
     /// <summary>
     /// Size in bytes of the session token a control packet ends with between two peers that both advertise
@@ -121,6 +125,7 @@ public static class PacketHeader
     public static int ComputeHeaderSize(PacketType type) => type switch
     {
         PacketType.Reliable          => TypeSize + SequenceSize,
+        PacketType.ReliableBatch     => TypeSize + SequenceSize,
         PacketType.Ack               => TypeSize + SequenceSize,
         PacketType.SegmentAck        => TypeSize + SequenceSize,
         PacketType.Segmented         => TypeSize + SegmentSize,
@@ -137,7 +142,7 @@ public static class PacketHeader
         int offset = 0;
         buffer[offset++] = (byte)type;
 
-        if (type is PacketType.Reliable or PacketType.Ack or PacketType.ReliableSegmented or PacketType.SegmentAck)
+        if (type is PacketType.Reliable or PacketType.ReliableBatch or PacketType.Ack or PacketType.ReliableSegmented or PacketType.SegmentAck)
         {
             buffer[offset++] = (byte)(sequence & 0xFF);
             buffer[offset++] = (byte)((sequence >> 8) & 0xFF);
@@ -199,7 +204,7 @@ public static class PacketHeader
         int offset = 0;
         type = (PacketType)buffer[offset++];
 
-        if (type is PacketType.Reliable or PacketType.Ack or PacketType.ReliableSegmented or PacketType.SegmentAck)
+        if (type is PacketType.Reliable or PacketType.ReliableBatch or PacketType.Ack or PacketType.ReliableSegmented or PacketType.SegmentAck)
         {
             if (buffer.Length < offset + SequenceSize)
                 return false;

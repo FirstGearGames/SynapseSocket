@@ -52,6 +52,29 @@ public class PacketTransformTests
     }
 
     /// <summary>
+    /// Batches reserve transform overhead and use the same round trip as ordinary data packets.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Transform_Round_Trips_Batched_Payloads(bool isReliable)
+    {
+        int port = TestHarness.GetFreePort();
+        using SynapseManager server = new(TestHarness.ServerConfig(port, ApplyTransform));
+        using SynapseManager client = new(TestHarness.ClientConfig(ApplyTransform));
+        SynapseConnection synapseConnection = ConnectPeers(server, client, port);
+        List<byte[]> received = [];
+        server.PacketReceived += packet => received.Add(packet.Payload.ToArray());
+        byte[] first = MakePayload(500, seed: 1);
+        byte[] second = MakePayload(client.MaximumPayloadSize - first.Length - 2 * sizeof(ushort), seed: 2);
+        client.SendBatched(synapseConnection, first, isReliable);
+        client.SendBatched(synapseConnection, second, isReliable);
+        Assert.True(TestHarness.PumpUntil(() => received.Count == 2, 5000, server, client));
+        Assert.Equal(first, received[0]);
+        Assert.Equal(second, received[1]);
+    }
+
+    /// <summary>
     /// Proves a payload large enough to segment is transformed and reversed per segment and still reassembles byte for byte.
     /// </summary>
     [Fact]

@@ -1,7 +1,7 @@
 namespace SynapseSocket.Core;
 
 /// <summary>
-/// What became of a payload handed to <see cref="SynapseManager.Send"/>.
+/// What became of a payload handed to <see cref="SynapseManager.Send"/> or <see cref="SynapseManager.SendBatched"/>.
 /// </summary>
 public enum SendResult : byte
 {
@@ -11,8 +11,7 @@ public enum SendResult : byte
     Sent,
 
     /// <summary>
-    /// The send throttle accepted the payload, and at least one of its datagrams waits in the connection's send queue for a
-    /// later <see cref="SynapseManager.Poll"/> to release it.
+    /// The payload is waiting in an outbound batch or the send throttle. A later <see cref="SynapseManager.Poll"/> advances both.
     /// </summary>
     Queued,
 

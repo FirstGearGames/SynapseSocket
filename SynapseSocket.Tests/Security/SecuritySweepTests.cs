@@ -51,6 +51,10 @@ public sealed class SecuritySweepTests
     /// <see cref="SessionTokenVersion"/> with its high bit set.
     /// </summary>
     private const byte DataSessionTokenVersion = SessionTokenVersion | 0x80;
+    /// <summary>
+    /// Current handshakes also advertise support for batched data on bit six.
+    /// </summary>
+    private const byte BatchingFlag = 0x40;
 
     /// <summary>
     /// SYNCONN-1: a malformed or oversized datagram forged from a connected peer's address must not end that peer's session.
@@ -192,7 +196,7 @@ public sealed class SecuritySweepTests
         int versionedLength = PacketHeader.TypeSize + PacketHeader.HandshakeNonceSize + 1;
 
         Assert.True(
-            firstLength == versionedLength && retryLength == versionedLength && firstHandshake[^1] == SessionTokenVersion && retryHandshake[^1] == SessionTokenVersion,
+            firstLength == versionedLength && retryLength == versionedLength && firstHandshake[^1] == (SessionTokenVersion | BatchingFlag) && retryHandshake[^1] == (SessionTokenVersion | BatchingFlag),
             $"the handshakes were [{firstLength}] and [{retryLength}] bytes, not a nonce followed by the session token version");
         Assert.True(
             firstHandshake.AsSpan(1, SessionTokenSize).SequenceEqual(retryHandshake.AsSpan(1, SessionTokenSize)),
@@ -241,7 +245,7 @@ public sealed class SecuritySweepTests
 
         Assert.True(TryReceiveWhilePumping(peer, receiveBuffer, server, PacketType.Handshake, out int replyLength), "the server never answered the handshake");
         Assert.True(
-            replyLength == PacketHeader.TypeSize + PacketHeader.HandshakeNonceSize + 1 && receiveBuffer[replyLength - 1] == SessionTokenVersion,
+            replyLength == PacketHeader.TypeSize + PacketHeader.HandshakeNonceSize + 1 && receiveBuffer[replyLength - 1] == (SessionTokenVersion | BatchingFlag),
             $"the server's [{replyLength}]-byte answer does not advertise session tokens");
 
         SynapseConnection serverConnection = server.Connections.Connections[0];
@@ -643,7 +647,7 @@ public sealed class SecuritySweepTests
         long reorderBytes = 0;
         long reorderArrayBytes = 0;
 
-        foreach (ArraySegment<byte> reorderedPayload in attackerConnection.ReorderBuffer.Values)
+        foreach ((ArraySegment<byte> reorderedPayload, _) in attackerConnection.ReorderBuffer.Values)
         {
             reorderBytes += reorderedPayload.Count;
             reorderArrayBytes += reorderedPayload.Array!.Length;
@@ -711,7 +715,7 @@ public sealed class SecuritySweepTests
 
         long heldBytes = 0;
 
-        foreach (ArraySegment<byte> reorderedPayload in attackerConnection.ReorderBuffer.Values)
+        foreach ((ArraySegment<byte> reorderedPayload, _) in attackerConnection.ReorderBuffer.Values)
             heldBytes += reorderedPayload.Count;
 
         for (ushort sequence = 2; sequence <= LastSentSequence; sequence++)
@@ -1030,7 +1034,7 @@ public sealed class SecuritySweepTests
             // Every message sent opened its own segment id, 1 to 11, so measuring those covers everything held.
             long heldBytes = MeasureAssemblyBytes(serverConnection, lastSegmentId: 1 + BurstCount * MessagesPerBurst, segmentPayloadLength);
 
-            foreach (ArraySegment<byte> reorderedPayload in serverConnection.ReorderBuffer.Values)
+            foreach ((ArraySegment<byte> reorderedPayload, _) in serverConnection.ReorderBuffer.Values)
                 heldBytes += reorderedPayload.Count;
 
             peakHeldBytes = Math.Max(peakHeldBytes, heldBytes);
@@ -1115,7 +1119,7 @@ public sealed class SecuritySweepTests
 
         long heldBytes = 0;
 
-        foreach (ArraySegment<byte> reorderedPayload in serverConnection.ReorderBuffer.Values)
+        foreach ((ArraySegment<byte> reorderedPayload, _) in serverConnection.ReorderBuffer.Values)
             heldBytes += reorderedPayload.Count;
 
         long defaultByteAllowance = new SecurityConfig().MaximumBytesPerSecond;
@@ -1529,7 +1533,7 @@ public sealed class SecuritySweepTests
 
         Assert.True(TryReceiveWhilePumping(peer, receiveBuffer, client, PacketType.Handshake, out int handshakeLength), "the client sent no handshake");
         Assert.True(
-            handshakeLength == PacketHeader.TypeSize + PacketHeader.HandshakeNonceSize + 1 && receiveBuffer[handshakeLength - 1] == DataSessionTokenVersion,
+            handshakeLength == PacketHeader.TypeSize + PacketHeader.HandshakeNonceSize + 1 && receiveBuffer[handshakeLength - 1] == (DataSessionTokenVersion | BatchingFlag),
             $"the client's [{handshakeLength}]-byte handshake ending in [{receiveBuffer[handshakeLength - 1]}] does not ask for data session tokens");
 
         byte[] payload = BuildFilledMessage(0x42, 20);
@@ -1611,8 +1615,8 @@ public sealed class SecuritySweepTests
 
         Assert.NotEmpty(serverTransform.HandshakeVersions);
         Assert.NotEmpty(clientTransform.HandshakeVersions);
-        Assert.All(serverTransform.HandshakeVersions, handshakeVersion => Assert.Equal(isServerEnabled ? DataSessionTokenVersion : SessionTokenVersion, handshakeVersion));
-        Assert.All(clientTransform.HandshakeVersions, handshakeVersion => Assert.Equal(isClientEnabled ? DataSessionTokenVersion : SessionTokenVersion, handshakeVersion));
+        Assert.All(serverTransform.HandshakeVersions, handshakeVersion => Assert.Equal((byte)((isServerEnabled ? DataSessionTokenVersion : SessionTokenVersion) | BatchingFlag), handshakeVersion));
+        Assert.All(clientTransform.HandshakeVersions, handshakeVersion => Assert.Equal((byte)((isClientEnabled ? DataSessionTokenVersion : SessionTokenVersion) | BatchingFlag), handshakeVersion));
         Assert.Equal(expectedLengths, serverTransform.DataPacketLengths);
         Assert.Equal(expectedLengths, clientTransform.DataPacketLengths);
 
@@ -1657,14 +1661,15 @@ public sealed class SecuritySweepTests
 
         Assert.True(TryReceiveWhilePumping(peer, receiveBuffer, server, PacketType.Handshake, out int answerLength), "the server never answered the handshake");
         Assert.True(
-            answerLength == PacketHeader.TypeSize + PacketHeader.HandshakeNonceSize + 1 && receiveBuffer[answerLength - 1] == (isServerEnabled ? DataSessionTokenVersion : SessionTokenVersion),
+            answerLength == PacketHeader.TypeSize + PacketHeader.HandshakeNonceSize + 1 && receiveBuffer[answerLength - 1] == ((isServerEnabled ? DataSessionTokenVersion : SessionTokenVersion) | BatchingFlag),
             $"the server's [{answerLength}]-byte answer ends in [{receiveBuffer[answerLength - 1]}]");
 
         byte[] serverToken = receiveBuffer.AsSpan(PacketHeader.TypeSize, SessionTokenSize).ToArray();
         bool isUsed = isServerEnabled && handshakePayloadLength == PacketHeader.HandshakeNonceSize + 1 && lastHandshakeByte == DataSessionTokenVersion;
 
         // The server's data is the type byte and the payload, ending in the first bytes of the peer's nonce only when the token is used.
-        server.Send(server.Connections.Connections[0], new(BuildFilledMessage(0x5A, PayloadLength)), isReliable: false);
+        Assert.False(server.Connections.Connections[0].IsBatchingSupported);
+        Assert.Equal(SendResult.Sent, server.SendBatched(server.Connections.Connections[0], new(BuildFilledMessage(0x5A, PayloadLength)), isReliable: false));
 
         Assert.True(TryReceiveWhilePumping(peer, receiveBuffer, server, PacketType.None, out int dataLength), "the server's data never arrived");
         Assert.Equal(PacketHeader.TypeSize + PayloadLength + (isUsed ? SessionTokenSize : 0), dataLength);
