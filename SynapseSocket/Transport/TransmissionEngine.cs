@@ -551,16 +551,23 @@ public sealed partial class TransmissionEngine
 
     /// <summary>
     /// Sends a handshake for a connection: a nonce that opens with the connection's <see cref="SynapseConnection.LocalSessionToken"/>
-    /// and ends in random bytes, followed by the protocol version. Every handshake sent on one connection opens the same way, so the
-    /// peer learns the session token whichever of them it answers, and each is still a fresh key for the peer's replay cache.
+    /// and ends in random bytes. A reply requiring acknowledgement echoes the initiator's token before the protocol version.
+    /// Each attempt has a fresh nonce for the peer's replay cache.
     /// </summary>
     /// <param name="synapseConnection">The connection the handshake is for.</param>
     internal void SendHandshake(SynapseConnection synapseConnection)
     {
-        Span<byte> payload = stackalloc byte[PacketHeader.HandshakeNonceSize + PacketHeader.HandshakeVersionSize];
+        bool isHandshakeAnswer = synapseConnection.IsHandshakeAckPending;
+        int payloadLength = isHandshakeAnswer ? PacketHeader.HandshakeAnswerSize : PacketHeader.HandshakeNonceSize + PacketHeader.HandshakeVersionSize;
+        Span<byte> payload = stackalloc byte[payloadLength];
         BinaryPrimitives.WriteUInt32LittleEndian(payload, synapseConnection.LocalSessionToken);
         RandomNumberGenerator.Fill(payload[PacketHeader.SessionTokenSize..PacketHeader.HandshakeNonceSize]);
-        payload[PacketHeader.HandshakeNonceSize] = _handshakeVersion;
+
+        if (isHandshakeAnswer)
+            BinaryPrimitives.WriteUInt32LittleEndian(payload[PacketHeader.HandshakeNonceSize..], synapseConnection.RemoteSessionToken);
+
+        // Legacy initiators get the original reply after the responder has entered Connected.
+        payload[^1] = synapseConnection.State == ConnectionState.Pending ? (byte)(_handshakeVersion | PacketHeader.HandshakeAckFlag) : _handshakeVersion;
 
         SendHandshakePayload(synapseConnection.RemoteEndPoint, payload);
     }

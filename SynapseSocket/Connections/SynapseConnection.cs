@@ -76,21 +76,17 @@ public sealed partial class SynapseConnection : IPoolResettable
     [PoolResettableMember]
     public long LastKeepAliveSentTicks { get; internal set; }
     /// <summary>
-    /// Monotonic ticks at which this connection was created, which is when its handshake began: sent by an outgoing connect, or
-    /// received for an inbound one. Drives the handshake timeout while the connection is <see cref="ConnectionState.Pending"/>.
+    /// Monotonic ticks at which this handshake began, including when a reconnect reuses the connection.
+    /// Drives the handshake timeout while the connection is <see cref="ConnectionState.Pending"/>.
     /// </summary>
     /// <remarks>
-    /// The handshake timeout is measured from here rather than from <see cref="LastReceivedTicks"/> because a pending
-    /// connection still takes inbound traffic of other kinds. A peer whose handshake reply was lost considers the session
-    /// connected and keeps sending, which would otherwise refresh the pending connection indefinitely.
+    /// Traffic arriving before acknowledgement may refresh <see cref="LastReceivedTicks"/> but cannot extend this deadline.
     /// </remarks>
     [PoolResettableMember]
     internal long HandshakeStartedTicks { get; private set; }
 
     /// <summary>
-    /// Monotonic ticks of the last handshake this side sent to the peer. An inbound handshake arriving within a short
-    /// window of this stamp is the peer's answer rather than a fresh request, and must not reset the session or
-    /// draw another handshake in reply, otherwise two peers running this code answer each other indefinitely.
+    /// Monotonic ticks of the last request or reply. Used to schedule retries and identify legacy replies.
     /// </summary>
     [PoolResettableMember]
     public long LastHandshakeSentTicks { get; internal set; }
@@ -192,6 +188,15 @@ public sealed partial class SynapseConnection : IPoolResettable
     [PoolResettableMember]
     internal bool IsClosing;
     /// <summary>
+    /// Data can be delivered and acknowledged only between establishment and the start of closing.
+    /// </summary>
+    [PoolResettableMember]
+    internal bool CanReceiveData;
+    /// <summary>
+    /// Only a responder waiting for acknowledgement has learned the peer's token while still pending.
+    /// </summary>
+    internal bool IsHandshakeAckPending => State == ConnectionState.Pending && SessionTokenState == SessionTokenState.Supported;
+    /// <summary>
     /// Handshake attempts made while this connection has been Pending, including the initial one from Connect.
     /// </summary>
     [PoolResettableMember]
@@ -275,7 +280,10 @@ public sealed partial class SynapseConnection : IPoolResettable
         UnansweredKeepAlives = 0;
         LastKeepAliveSentTicks = 0;
         LastHandshakeSentTicks = 0;
+        HandshakeStartedTicks = Clock.Ticks;
+        HandshakeAttempts = 0;
         IsClosing = false;
+        CanReceiveData = false;
         State = ConnectionState.Disconnected;
     }
 
@@ -329,6 +337,7 @@ public sealed partial class SynapseConnection : IPoolResettable
     {
         IsTornDown = false;
         IsClosing = false;
+        CanReceiveData = false;
         HandshakeAttempts = 0;
         RemoteEndPoint = null;
 #if NET8_0_OR_GREATER

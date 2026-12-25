@@ -55,6 +55,10 @@ public sealed class SecuritySweepTests
     /// Current handshakes also advertise support for batched data on bit six.
     /// </summary>
     private const byte BatchingFlag = 0x40;
+    /// <summary>
+    /// A current initiator asks to acknowledge the answer before the responder establishes the connection.
+    /// </summary>
+    private const byte HandshakeAckFlag = 0x20;
 
     /// <summary>
     /// SYNCONN-1: a malformed or oversized datagram forged from a connected peer's address must not end that peer's session.
@@ -196,7 +200,7 @@ public sealed class SecuritySweepTests
         int versionedLength = PacketHeader.TypeSize + PacketHeader.HandshakeNonceSize + 1;
 
         Assert.True(
-            firstLength == versionedLength && retryLength == versionedLength && firstHandshake[^1] == (SessionTokenVersion | BatchingFlag) && retryHandshake[^1] == (SessionTokenVersion | BatchingFlag),
+            firstLength == versionedLength && retryLength == versionedLength && firstHandshake[^1] == (SessionTokenVersion | BatchingFlag | HandshakeAckFlag) && retryHandshake[^1] == (SessionTokenVersion | BatchingFlag | HandshakeAckFlag),
             $"the handshakes were [{firstLength}] and [{retryLength}] bytes, not a nonce followed by the session token version");
         Assert.True(
             firstHandshake.AsSpan(1, SessionTokenSize).SequenceEqual(retryHandshake.AsSpan(1, SessionTokenSize)),
@@ -1511,15 +1515,13 @@ public sealed class SecuritySweepTests
     }
 
     /// <summary>
-    /// A client with data session tokens on asks for them in its handshake, and while that handshake waits for an answer it requires its
-    /// token on the data it receives: data ending with it is delivered without it, and data without it is dropped. The answer then decides:
-    /// the session keeps the token only when the answer asked for it too, and otherwise delivers data exactly as sent.
+    /// A pending client drops even correctly tokened data. After establishment the answer determines whether data carries tokens.
     /// </summary>
     /// <param name="isAnswerAsking">True when the answering handshake asks for data session tokens.</param>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void DataSessionToken_PendingConnection_RequiresTheTokenOnTheDataItReceives(bool isAnswerAsking)
+    public void DataSessionToken_PendingConnection_DropsDataEvenWithTheRightToken(bool isAnswerAsking)
     {
         using Socket peer = TestHarness.CreateRawSocket();
         using SynapseManager client = new(TestHarness.ClientConfig(EnableDataSessionToken));
@@ -1533,7 +1535,7 @@ public sealed class SecuritySweepTests
 
         Assert.True(TryReceiveWhilePumping(peer, receiveBuffer, client, PacketType.Handshake, out int handshakeLength), "the client sent no handshake");
         Assert.True(
-            handshakeLength == PacketHeader.TypeSize + PacketHeader.HandshakeNonceSize + 1 && receiveBuffer[handshakeLength - 1] == (DataSessionTokenVersion | BatchingFlag),
+            handshakeLength == PacketHeader.TypeSize + PacketHeader.HandshakeNonceSize + 1 && receiveBuffer[handshakeLength - 1] == (DataSessionTokenVersion | BatchingFlag | HandshakeAckFlag),
             $"the client's [{handshakeLength}]-byte handshake ending in [{receiveBuffer[handshakeLength - 1]}] does not ask for data session tokens");
 
         byte[] payload = BuildFilledMessage(0x42, 20);
@@ -1545,9 +1547,7 @@ public sealed class SecuritySweepTests
         TestHarness.PumpFor(100, client);
 
         Assert.Equal(ConnectionState.Pending, connection.State);
-        Assert.True(
-            clientDeliveries.Count == 1 && clientDeliveries[0].AsSpan().SequenceEqual(payload),
-            $"a pending connection asking for data session tokens delivered [{clientDeliveries.Count}] payloads, not just the tokened one without its token");
+        Assert.Empty(clientDeliveries);
 
         peer.SendTo(BuildHandshake(PacketHeader.HandshakeNonceSize + 1, isAnswerAsking ? DataSessionTokenVersion : SessionTokenVersion), clientEndPoint);
         Assert.True(TestHarness.PumpUntil(() => connection.State is ConnectionState.Connected, 2000, client), "the peer's answer did not connect the client");
@@ -1557,11 +1557,11 @@ public sealed class SecuritySweepTests
         TestHarness.PumpFor(100, client);
 
         if (isAnswerAsking)
-            Assert.True(clientDeliveries.Count == 2 && clientDeliveries[1].AsSpan().SequenceEqual(payload), $"a session with data session tokens delivered [{clientDeliveries.Count - 1}] payloads, not just the tokened one without its token");
+            Assert.True(clientDeliveries.Count == 1 && clientDeliveries[0].AsSpan().SequenceEqual(payload), $"a session with data session tokens delivered [{clientDeliveries.Count}] payloads, not just the tokened one without its token");
         else
             Assert.True(
-                clientDeliveries.Count == 3 && clientDeliveries[1].AsSpan().SequenceEqual(untokened.AsSpan(PacketHeader.TypeSize)) && clientDeliveries[2].AsSpan().SequenceEqual(tokened.AsSpan(PacketHeader.TypeSize)),
-                $"a session without data session tokens delivered [{clientDeliveries.Count - 1}] payloads, not both exactly as sent");
+                clientDeliveries.Count == 2 && clientDeliveries[0].AsSpan().SequenceEqual(untokened.AsSpan(PacketHeader.TypeSize)) && clientDeliveries[1].AsSpan().SequenceEqual(tokened.AsSpan(PacketHeader.TypeSize)),
+                $"a session without data session tokens delivered [{clientDeliveries.Count}] payloads, not both exactly as sent");
     }
 
     /// <summary>
@@ -1615,8 +1615,8 @@ public sealed class SecuritySweepTests
 
         Assert.NotEmpty(serverTransform.HandshakeVersions);
         Assert.NotEmpty(clientTransform.HandshakeVersions);
-        Assert.All(serverTransform.HandshakeVersions, handshakeVersion => Assert.Equal((byte)((isServerEnabled ? DataSessionTokenVersion : SessionTokenVersion) | BatchingFlag), handshakeVersion));
-        Assert.All(clientTransform.HandshakeVersions, handshakeVersion => Assert.Equal((byte)((isClientEnabled ? DataSessionTokenVersion : SessionTokenVersion) | BatchingFlag), handshakeVersion));
+        Assert.All(serverTransform.HandshakeVersions, handshakeVersion => Assert.Equal((byte)((isServerEnabled ? DataSessionTokenVersion : SessionTokenVersion) | BatchingFlag | HandshakeAckFlag), handshakeVersion));
+        Assert.All(clientTransform.HandshakeVersions, handshakeVersion => Assert.Equal((byte)((isClientEnabled ? DataSessionTokenVersion : SessionTokenVersion) | BatchingFlag | HandshakeAckFlag), handshakeVersion));
         Assert.Equal(expectedLengths, serverTransform.DataPacketLengths);
         Assert.Equal(expectedLengths, clientTransform.DataPacketLengths);
 
@@ -2466,7 +2466,7 @@ public sealed class SecuritySweepTests
             int datagramLength = PacketHeader.ComputeHeaderSize(packetType) + source.Length;
             LargestDatagramLength = Math.Max(LargestDatagramLength, datagramLength);
 
-            if (packetType == PacketType.Handshake)
+            if (packetType == PacketType.Handshake && source.Length != PacketHeader.HandshakeNonceSize + SessionTokenSize)
             {
                 HandshakeVersions.Add(source[^1]);
             }

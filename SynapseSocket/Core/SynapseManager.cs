@@ -34,7 +34,8 @@ public sealed partial class SynapseManager : IDisposable
     /// </summary>
     public event PacketSentHandler? PacketSent;
     /// <summary>
-    /// Raised when a new connection is established.
+    /// Raised before the connection delivers any application data. When both peers support acknowledgement,
+    /// the initiator raises it after sending the acknowledgement and the responder after receiving it.
     /// </summary>
     public event ConnectionEstablishedHandler? ConnectionEstablished;
     /// <summary>
@@ -532,8 +533,8 @@ public sealed partial class SynapseManager : IDisposable
 
     /// <summary>
     /// Initiates an outgoing connection to the specified remote endpoint.
-    /// Sends a handshake packet; the connection is considered established when the remote handshake response arrives
-    /// (observed on a subsequent <see cref="Poll"/>).
+    /// Sends a handshake packet. A subsequent <see cref="Poll"/> processes the response and sends any required
+    /// acknowledgement before raising <see cref="ConnectionEstablished"/>.
     /// An existing connection to the same endpoint is torn down first. When a <see cref="ConnectionClosed"/> handler
     /// for it connects to that endpoint again, the connection it made is the one returned here as well.
     /// </summary>
@@ -820,6 +821,7 @@ public sealed partial class SynapseManager : IDisposable
         }
 
         synapseConnection.IsClosing = true;
+        synapseConnection.CanReceiveData = false;
     }
 
     /// <summary>

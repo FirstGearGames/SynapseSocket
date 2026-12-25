@@ -69,9 +69,7 @@ public static class PacketHeader
     /// the peer's nonce echoed back, followed by an 8-byte token bound to the peer's address and a time bucket.
     /// <para>
     /// The payload length is what distinguishes the two forms on the wire, so no new packet type is needed and
-    /// nothing is added to data packets. Direction disambiguates challenge from proof: a side holding a
-    /// <see cref="SynapseSocket.Connections.ConnectionState.Pending"/> connection is being challenged, anyone else
-    /// is presenting a proof.
+    /// nothing is added to data packets. The initiator echoes a challenge while waiting for an answer.
     /// </para>
     /// </summary>
     public const int HandshakeChallengeSize = HandshakeNonceSize + 8;
@@ -85,6 +83,15 @@ public static class PacketHeader
     /// </para>
     /// </summary>
     public const int HandshakeVersionSize = 1;
+
+    /// <summary>
+    /// The initiator confirms the responder's nonce and its own session token, omitting the version.
+    /// </summary>
+    internal const int HandshakeAckSize = HandshakeNonceSize + SessionTokenSize;
+    /// <summary>
+    /// The responder appends the initiator's session token to its nonce before the version.
+    /// </summary>
+    internal const int HandshakeAnswerSize = HandshakeAckSize + HandshakeVersionSize;
 
     /// <summary>
     /// The base handshake version. This engine also sets <see cref="BatchingFlag"/> and adds <see cref="DataSessionTokenFlag"/> while
@@ -109,6 +116,10 @@ public static class PacketHeader
     /// Indicates that the peer can unpack multiple messages from a data packet.
     /// </summary>
     internal const byte BatchingFlag = 0x40;
+    /// <summary>
+    /// Requests acknowledgement before the responder reports the connection to the application.
+    /// </summary>
+    internal const byte HandshakeAckFlag = 0x20;
 
     /// <summary>
     /// Size in bytes of the session token a control packet ends with between two peers that both advertise
@@ -234,7 +245,7 @@ public static class PacketHeader
     /// <param name="payload">The handshake payload, after the type byte.</param>
     /// <returns>True when the sender advertises session tokens.</returns>
     internal static bool IsSessionTokenAdvertised(ReadOnlySpan<byte> payload) =>
-        payload.Length is HandshakeNonceSize + HandshakeVersionSize or HandshakeChallengeSize + HandshakeVersionSize
+        payload.Length is HandshakeNonceSize + HandshakeVersionSize or HandshakeChallengeSize + HandshakeVersionSize or HandshakeAnswerSize
         && payload[payload.Length - 1] >= SessionTokenVersion;
 
     /// <summary>

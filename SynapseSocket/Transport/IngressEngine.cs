@@ -892,8 +892,8 @@ internal sealed partial class IngressEngine
              * <see cref="SynapseConnection.HandshakeStartedTicks"/>, which inbound traffic never refreshes. */
             synapseConnection.LastReceivedTicks = nowTicks;
 
-            // A connection closing after delivery hands the application nothing more, so its data is dropped on arrival.
-            if (synapseConnection.IsClosing)
+            // Drop early data before delivery. Reliable senders will retry after confirmation.
+            if (!synapseConnection.CanReceiveData)
                 return;
 
             int fastPayloadLength = length - PacketHeader.TypeSize;
@@ -991,8 +991,8 @@ internal sealed partial class IngressEngine
          * here can already inject payloads as that peer. */
         synapseConnection.LastReceivedTicks = nowTicks;
 
-        // A connection closing after delivery is read only for the acknowledgements and the disconnect above; its data is dropped on arrival.
-        if (synapseConnection.IsClosing)
+        // Pending and closing connections must not consume sequence numbers or acknowledge data.
+        if (!synapseConnection.CanReceiveData)
             return;
 
         int payloadLength = length - headerSize;
@@ -1536,7 +1536,7 @@ internal sealed partial class IngressEngine
 
     /// <summary>
     /// Processes an inbound handshake: checks blacklist, return-routability, connection cap, replay cache, and signature validation.
-    /// Registers the connection on success and sends a handshake-ack. A connected peer that takes part in session tokens must prove
+    /// Waits for acknowledgement when the initiator supports it. A connected peer that takes part in session tokens must prove
     /// return-routability before its handshake can start a new session.
     /// </summary>
     /// <param name="fromEndPoint">The source endpoint of the handshake datagram.</param>
@@ -1564,20 +1564,57 @@ internal sealed partial class IngressEngine
 
         bool isChallengeOrProof = handshakePayload.Length is PacketHeader.HandshakeChallengeSize or PacketHeader.HandshakeChallengeSize + PacketHeader.HandshakeVersionSize;
         bool hasConnection = _connections.ConnectionsByEndPoint.TryGetValue(fromEndPoint, out SynapseConnection? existingConnection);
+        uint peerToken = BinaryPrimitives.ReadUInt32LittleEndian(handshakePayload);
+        bool isHandshakeAckSupported = PacketHeader.IsSessionTokenAdvertised(handshakePayload) && (handshakePayload[^1] & PacketHeader.HandshakeAckFlag) != 0;
+        bool isHandshakeAnswer = handshakePayload.Length == PacketHeader.HandshakeAnswerSize;
+        bool isHandshakeAckPending = existingConnection is { IsHandshakeAckPending: true };
 
-        /* A handshake arriving hard on the heels of one we just sent to this peer is that peer's answer, not a fresh
-         * request. Treating it as a request would reset the live session and emit yet another handshake, which the
-         * peer (running this same code) would answer in kind. That is a self-sustaining reset loop: one injected
-         * handshake against an established pair leaves both sides wiping their sequence spaces forever. Recognising
-         * our own answer terminates the exchange after a single round. */
-        bool isAnswerToOurHandshake = hasConnection
+        // The confirmation echoes our nonce followed by the initiator's token. It can only finish an existing exchange.
+        if (handshakePayload.Length == PacketHeader.HandshakeAckSize)
+        {
+            if (existingConnection is { IsHandshakeAckPending: true } && peerToken == existingConnection.LocalSessionToken
+                && BinaryPrimitives.ReadUInt32LittleEndian(handshakePayload[PacketHeader.HandshakeNonceSize..]) == existingConnection.RemoteSessionToken)
+                EstablishConnection(existingConnection, isAnswerRequired: false);
+
+            return;
+        }
+
+        if (isHandshakeAnswer)
+        {
+            if (!isHandshakeAckSupported || existingConnection is null
+                || BinaryPrimitives.ReadUInt32LittleEndian(handshakePayload[PacketHeader.HandshakeNonceSize..]) != existingConnection.LocalSessionToken)
+                return;
+
+            if (existingConnection.SessionTokenState == SessionTokenState.Supported && existingConnection.RemoteSessionToken != peerToken)
+                return;
+
+            // Our confirmation may have been lost. Answer a repeated accept without reopening the session.
+            if (existingConnection.State == ConnectionState.Connected)
+            {
+                if (existingConnection.SessionTokenState == SessionTokenState.Supported)
+                    _sender.SendHandshakePayload(fromEndPoint, handshakePayload[..PacketHeader.HandshakeAckSize]);
+
+                return;
+            }
+        }
+        else if (isHandshakeAckSupported && existingConnection is { SessionTokenState: SessionTokenState.Supported } && existingConnection.RemoteSessionToken == peerToken)
+        {
+            // The responder's own retry timer resends its accept. A repeated request never restarts the session.
+            return;
+        }
+
+        // Legacy replies look identical to requests. Keep the timing guard for those peers to avoid a reset loop.
+        bool isAnswerToOurHandshake = !isHandshakeAckSupported && !isHandshakeAckPending && hasConnection
             && existingConnection!.LastHandshakeSentTicks != 0
             && entryTicks - existingConnection.LastHandshakeSentTicks < HandshakeAnswerWindowTicks;
 
         /* We initiated to this peer and it is asking us to prove we can receive at the address we claimed. Echo the
          * challenge back verbatim and stay Pending; the peer allocates nothing until this proof lands. */
-        if (hasConnection && existingConnection!.State == ConnectionState.Pending && isChallengeOrProof)
+        if (existingConnection is { State: ConnectionState.Pending, SessionTokenState: SessionTokenState.Unknown } && isChallengeOrProof)
         {
+            if (isHandshakeAckSupported && peerToken != existingConnection.LocalSessionToken)
+                return;
+
             _sender.SendHandshakePayload(fromEndPoint, handshakePayload);
             return;
         }
@@ -1587,7 +1624,9 @@ internal sealed partial class IngressEngine
          * peer's answer to ours has passed, one is answered with the same stateless challenge an unknown endpoint gets, so a peer
          * that really restarted pays one round trip and its proof starts the new session below. A challenge from the peer, or a
          * proof of a challenge this side never sent, is dropped unanswered, so two engines can never bounce challenges between them. */
-        if (existingConnection is { State: ConnectionState.Connected, SessionTokenState: SessionTokenState.Supported })
+        // A fresh Connect can replace an unconfirmed attempt too, but only after proving return-routability.
+        bool isReplacingSession = !isHandshakeAnswer && (isHandshakeAckPending || existingConnection is { State: ConnectionState.Connected });
+        if (isReplacingSession && existingConnection!.SessionTokenState == SessionTokenState.Supported)
         {
             if (!isChallengeOrProof)
             {
@@ -1666,9 +1705,8 @@ internal sealed partial class IngressEngine
 
         SynapseConnection synapseConnection = _connections.GetOrAdd(fromEndPoint, signature, out bool isExistingConnection);
 
-        // True when the peer reconnected without a clean disconnect. We need to respond with a
-        // handshake-ack in this case just as we would for a brand-new connection.
-        bool isReconnecting = isExistingConnection && synapseConnection.State == ConnectionState.Connected && !isAnswerToOurHandshake;
+        // A new attempt can replace either a connected session or an unconfirmed one.
+        bool isReconnecting = isReplacingSession && !isAnswerToOurHandshake;
 
         if (isReconnecting)
         {
@@ -1693,13 +1731,6 @@ internal sealed partial class IngressEngine
 
         if (!isExistingConnection || synapseConnection.State != ConnectionState.Connected)
         {
-            long establishedTicks = Clock.Ticks;
-
-            synapseConnection.State = ConnectionState.Connected;
-            synapseConnection.LastReceivedTicks = establishedTicks;
-            // The handshake exchange that got us here is fresh traffic in both directions.
-            // Stamping last-sent too holds the keep-alive sweep a full interval out instead of firing on the first pass.
-            synapseConnection.LastSentTicks = establishedTicks;
             synapseConnection.TransmissionEngine = _sender;
 
             /* The session takes the peer's session token from the nonce this handshake opens with, which a proof echoes back
@@ -1708,7 +1739,7 @@ internal sealed partial class IngressEngine
             DataSessionTokenState previousDataSessionTokenState = synapseConnection.DataSessionTokenState;
 
             synapseConnection.IsBatchingSupported = PacketHeader.IsSessionTokenAdvertised(handshakePayload) && (handshakePayload[^1] & PacketHeader.BatchingFlag) != 0;
-            synapseConnection.RemoteSessionToken = BinaryPrimitives.ReadUInt32LittleEndian(handshakePayload);
+            synapseConnection.RemoteSessionToken = peerToken;
             synapseConnection.SessionTokenState = PacketHeader.IsSessionTokenAdvertised(handshakePayload) ? SessionTokenState.Supported : SessionTokenState.Unsupported;
             synapseConnection.DataSessionTokenState = _dataSessionTokenEnabled && PacketHeader.IsDataSessionTokenAdvertised(handshakePayload) ? DataSessionTokenState.Enabled : DataSessionTokenState.Disabled;
 
@@ -1716,19 +1747,42 @@ internal sealed partial class IngressEngine
             if (previousDataSessionTokenState is DataSessionTokenState.Requested && synapseConnection.DataSessionTokenState is DataSessionTokenState.Enabled)
                 synapseConnection.AppendSessionTokenToPendingReliables();
 
-            // Send a handshake-ack only when this side did not initiate the connection.
-            // If the connection was already in our table as Pending, we are the client waiting
-            // for the server's reply, echoing back would create an infinite ping-pong.
-            // We do respond for brand-new connections (!isExistingConnection) and for forced
-            // reconnects where the peer was previously fully Connected (isReconnecting).
-            if (!isExistingConnection || isReconnecting)
+            if (isHandshakeAckSupported && !isHandshakeAnswer)
             {
+                synapseConnection.State = ConnectionState.Pending;
                 _sender.SendHandshake(synapseConnection);
                 synapseConnection.LastHandshakeSentTicks = Clock.Ticks;
+                return;
             }
 
-            ConnectionEstablished?.Invoke(synapseConnection);
+            // Send the confirmation before the application can send its first message.
+            if (isHandshakeAnswer)
+                _sender.SendHandshakePayload(fromEndPoint, handshakePayload[..PacketHeader.HandshakeAckSize]);
+
+            EstablishConnection(synapseConnection, isAnswerRequired: !isExistingConnection || isReconnecting);
         }
+    }
+
+    /// <summary>
+    /// Opens delivery before notifying the application. Only legacy requests need a reply at this point.
+    /// </summary>
+    /// <param name="synapseConnection">The connection that completed the handshake.</param>
+    /// <param name="isAnswerRequired">Whether to send a legacy handshake reply.</param>
+    private void EstablishConnection(SynapseConnection synapseConnection, bool isAnswerRequired)
+    {
+        long establishedTicks = Clock.Ticks;
+        synapseConnection.State = ConnectionState.Connected;
+        synapseConnection.CanReceiveData = !synapseConnection.IsClosing;
+        synapseConnection.LastReceivedTicks = establishedTicks;
+        synapseConnection.LastSentTicks = establishedTicks;
+
+        if (isAnswerRequired)
+        {
+            _sender.SendHandshake(synapseConnection);
+            synapseConnection.LastHandshakeSentTicks = Clock.Ticks;
+        }
+
+        ConnectionEstablished?.Invoke(synapseConnection);
     }
 
     /// <summary>
