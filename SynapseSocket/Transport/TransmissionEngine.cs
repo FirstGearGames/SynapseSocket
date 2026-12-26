@@ -145,6 +145,7 @@ public sealed partial class TransmissionEngine
         _packetTransform = config.PacketTransform;
 
         SendThrottleConfig sendThrottleConfig = config.SendThrottle;
+        _sendThreadCount = config.AdditionalSendThreads + 1;
         _isSendThrottleEnabled = sendThrottleConfig.Enabled;
         _maximumBytesPerRelease = (int)Math.Min(sendThrottleConfig.MaximumBytesPerRelease, int.MaxValue);
         _minimumReleaseIntervalTicks = sendThrottleConfig.MinimumReleaseIntervalMilliseconds * TimeSpan.TicksPerMillisecond;
@@ -778,37 +779,12 @@ public sealed partial class TransmissionEngine
         Socket socket = target.AddressFamily == AddressFamily.InterNetworkV6 && _ipv6Socket is not null ? _ipv6Socket : _ipv4Socket;
 
 #if NET8_0_OR_GREATER
-        /* The SocketAddress overload sends without serializing the endpoint; the EndPoint overload in the legacy branch
-         * re-serializes the same stable per-connection endpoint on every datagram. netstandard2.1 has no SocketAddress
-         * overload, which is why it reaches for the native syscall instead. */
-        if (!_serializedSendTargets.TryGetValue(target, out SocketAddress? serializedTarget))
-        {
-            if (_serializedSendTargets.Count >= MaximumSerializedSendTargets)
-                _serializedSendTargets.Clear();
-
-            serializedTarget = target.Serialize();
-            _serializedSendTargets.Add(target, serializedTarget);
-        }
-
+        SocketAddress serializedTarget = GetSerializedSendTarget(target);
         int bytesSent = socket.SendTo(segment.AsSpan(), SocketFlags.None, serializedTarget);
 #else
         if (_isNativeSendEnabled && segment.Array is not null)
         {
-            if (!_nativeSendTargets.TryGetValue(target, out NativeSendTarget nativeTarget))
-            {
-                /* Bounded like the serialized-target cache: steady-state targets are the connected peers, so the
-                 * cap only engages under a flood of transient handshake targets. */
-                if (_nativeSendTargets.Count >= MaximumNativeSendTargets)
-                    _nativeSendTargets.Clear();
-
-                byte[] sockAddr = new byte[NativeSocket.SockAddrSize];
-
-                if (NativeSocket.TryBuildSockAddr(target, sockAddr, out int builtLength))
-                {
-                    nativeTarget = new(sockAddr, builtLength);
-                    _nativeSendTargets[target] = nativeTarget;
-                }
-            }
+            NativeSendTarget nativeTarget = GetNativeSendTarget(target);
 
             // A default instance means the address could not be built; fall through to the managed path.
             if (nativeTarget.SockAddr is not null)
@@ -827,6 +803,56 @@ public sealed partial class TransmissionEngine
 #endif
         _telemetry.OnSent(bytesSent);
     }
+
+#if NET8_0_OR_GREATER
+    /// <summary>
+    /// Resolve a cached address on the poll thread before a send.
+    /// </summary>
+    /// <param name="target">The remote endpoint for the datagram.</param>
+    /// <returns>The cached address for the endpoint.</returns>
+    private SocketAddress GetSerializedSendTarget(IPEndPoint target)
+    {
+        /* The SocketAddress overload sends without serializing the endpoint; the EndPoint overload in the legacy branch
+         * re-serializes the same stable per-connection endpoint on every datagram. netstandard2.1 has no SocketAddress
+         * overload, which is why it reaches for the native syscall instead. */
+        if (!_serializedSendTargets.TryGetValue(target, out SocketAddress? serializedTarget))
+        {
+            if (_serializedSendTargets.Count >= MaximumSerializedSendTargets)
+                _serializedSendTargets.Clear();
+
+            serializedTarget = target.Serialize();
+            _serializedSendTargets.Add(target, serializedTarget);
+        }
+
+        return serializedTarget;
+    }
+#else
+    /// <summary>
+    /// Resolve a native address on the poll thread, or return the default for a managed send.
+    /// </summary>
+    /// <param name="target">The remote endpoint for the datagram.</param>
+    /// <returns>The cached address for the endpoint, or the default value when the managed fallback is needed.</returns>
+    private NativeSendTarget GetNativeSendTarget(IPEndPoint target)
+    {
+        if (!_nativeSendTargets.TryGetValue(target, out NativeSendTarget nativeTarget))
+        {
+            /* Bounded like the serialized-target cache: steady-state targets are the connected peers, so the
+             * cap only engages under a flood of transient handshake targets. */
+            if (_nativeSendTargets.Count >= MaximumNativeSendTargets)
+                _nativeSendTargets.Clear();
+
+            byte[] sockAddr = new byte[NativeSocket.SockAddrSize];
+
+            if (NativeSocket.TryBuildSockAddr(target, sockAddr, out int builtLength))
+            {
+                nativeTarget = new(sockAddr, builtLength);
+                _nativeSendTargets[target] = nativeTarget;
+            }
+        }
+
+        return nativeTarget;
+    }
+#endif
 
     /// <summary>
     /// Rewrites the payload of an outbound packet through <see cref="_packetTransform"/> and repoints

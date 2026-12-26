@@ -4,7 +4,7 @@
 
 SynapseSocket carries two delivery channels over a single UDP socket, splits and reassembles payloads larger than the MTU, runs every inbound datagram through a security pipeline before its payload is touched, and can hole-punch through full-cone and address-restricted NAT. The companion **SynapseBeacon** project is a small rendezvous server that introduces peers to each other so they can punch.
 
-The engine starts no background threads. `Connect`, `Send` and `Disconnect` put their datagrams on the wire immediately, on the calling thread, unless the optional send throttle holds a `Send` back for a later `Poll()`. Everything else, meaning receiving, acknowledging, retransmitting, keep-alives, timeouts and NAT punching, happens inside `Poll()` on whichever thread calls it. If nothing calls `Poll()`, nothing arrives and nothing times out. SynapseBeacon is the exception to "no threads": a host session heartbeats from the thread pool, handing each heartbeat to the engine through the thread-safe `EnqueueRaw` so it still goes out on the next `Poll()`, and `BeaconServer` runs its own async receive loop.
+By default the engine starts no background threads. The optional `TrySendParallel` call can use thread pool workers and joins them before it returns. `Connect`, `Send` and `Disconnect` put their datagrams on the wire immediately, on the calling thread, unless the optional send throttle holds a `Send` back for a later `Poll()`. Everything else, meaning receiving, acknowledging, retransmitting, keep-alives, timeouts and NAT punching, happens inside `Poll()` on whichever thread calls it. If nothing calls `Poll()`, nothing arrives and nothing times out. SynapseBeacon is the exception to "no threads": a host session heartbeats from the thread pool, handing each heartbeat to the engine through the thread-safe `EnqueueRaw` so it still goes out on the next `Poll()`, and `BeaconServer` runs its own async receive loop.
 
 ---
 
@@ -116,7 +116,7 @@ Call it regularly, on the thread that calls `Send`: once per frame in a game loo
 | `ConnectionReleased` | A closed connection's pooled buffers have been released. Drop every reference you kept to the connection in this handler: once the handlers return, the object goes back to a pool shared by every `SynapseManager` on the thread, and the next `Connect` or inbound handshake may be handed the same object for a different peer. Raised once per connection: at the end of the `Poll` that closed it, straight after `ConnectionClosed` on the replaced side of a reconnect (the object is not pooled then, but goes straight on as the new session), and for every open connection on `Stop` or `Dispose`, which raise no `ConnectionClosed` |
 | `ConnectionFailed` | A connection never happened; see [Connections](#connections) |
 | `PacketReceived` | A payload arrives, reassembled if it was segmented |
-| `PacketSent` | Synchronously inside `Send` or `SendBatched`, once per accepted application message |
+| `PacketSent` | Synchronously inside `Send` or `SendBatched` for accepted messages, or on the caller after `TrySendParallel` for each successful datagram |
 | `ViolationDetected` | The security pipeline flags a peer. It also fires on every idle or handshake timeout (`Timeout`), when reliable retries run out (`ReliableExhausted`), and when a peer disconnects cleanly (`PeerDisconnect`), so not every violation is an attack. The handler's return value decides the response. See [Violations and bans](#violations-and-bans) |
 | `UnknownPacketReceived` | A datagram with an unrecognised type byte arrives and `Security.UnknownPacketsEnabled` is true |
 | `UnhandledException` | The engine's own work in `Poll` throws, or a `PacketReceived` or `UnknownPacketReceived` handler does |
@@ -131,6 +131,27 @@ Call it regularly, on the thread that calls `Send`: once per frame in a game loo
 
 - **Reliable:** acknowledged, retransmitted every `Reliable.ResendMilliseconds` (250 ms) up to `Reliable.MaximumRetries` (10) times, delivered in order. Exhausting the retries drops the message and raises a `ReliableExhausted` violation whose default action, `Kick`, closes the connection locally without sending a disconnect packet. The message is gone whatever the handler returns. If the peer never received it, keeping the peer with `Ignore` or `Drop` stalls its reliable stream: the peer holds every later reliable message undelivered while it waits for the lost one, and once more than `Security.MaximumOutOfOrderReliablePackets` (64) are waiting it raises an `Oversized` violation and drops the connection. Messages that would take it past its held-byte budget are dropped unacknowledged before that, so the sender resends them until its retries run out.
 - **Unreliable:** sent once, with no acknowledgement and no ordering.
+
+To submit several independent unreliable datagrams, set `SynapseConfig.AdditionalSendThreads` before starting the manager. The default is 0 (disabled). Values 1 through 3 let the poll thread use that many additional workers. The manager never collects ordinary sends or waits for another poll. Submit the datagrams together on the poll thread and keep every payload alive until the call returns.
+
+```csharp
+UnreliableSend[] sends = { new(firstPeer, firstPayload), new(secondPeer, secondPayload) };
+if (!server.TrySendParallel(sends))
+{
+    foreach (UnreliableSend send in sends)
+        server.Send(send.Connection, send.Payload, isReliable: false);
+}
+else
+{
+    foreach (UnreliableSend send in sends)
+    {
+        if (send.Failure is Exception failure)
+            Console.Error.WriteLine(failure);
+    }
+}
+```
+
+A false return means nothing was sent. This includes groups outside 2 through `SynapseManager.MaximumParallelSends`, unavailable peers, payloads needing segmentation, pending batches, transforms, throttling, simulated network conditions and connected sockets. After a true return check each result individually. Retrying the entire group can duplicate successful sends. Each peer keeps its submission order. UDP can still lose or reorder packets.
 
 Use `Send` when the payload is ready to go, including when your application already combines messages. Use `SendBatched` to combine small messages for the same peer and delivery mode. Each call copies its payload and returns `Queued` when buffered. The receiver gets one `PacketReceived` per message.
 

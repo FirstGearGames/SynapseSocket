@@ -31,6 +31,7 @@ public sealed partial class SynapseManager : IDisposable
     /// <summary>
     /// Raised once per accepted application message, including messages waiting in an outbound batch
     /// or the send throttle. Flushing a batch does not raise the event again.
+    /// <see cref="TrySendParallel"/> raises this event on the caller for each successful datagram after all workers finish.
     /// </summary>
     public event PacketSentHandler? PacketSent;
     /// <summary>

@@ -35,6 +35,20 @@ public sealed class SynapseConfig
     public uint MaximumTransmissionUnit = 1200;
 
     /// <summary>
+    /// Gets or sets the maximum number of workers that help the poll thread submit unreliable datagrams.
+    /// </summary>
+    /// <remarks>
+    /// The default of zero disables <see cref="SynapseManager.TrySendParallel"/>. Values are clamped to zero through
+    /// <see cref="MaximumAdditionalSendThreads"/> (3). Set this before <see cref="SynapseManager.Start"/>.
+    /// The manager waits for all workers before returning. Ordinary <see cref="SynapseManager.Send"/> calls remain independent.
+    /// </remarks>
+    public int AdditionalSendThreads
+    {
+        get => _additionalSendThreads;
+        set => _additionalSendThreads = Math.Clamp(value, 0, MaximumAdditionalSendThreads);
+    }
+
+    /// <summary>
     /// Optional layer that rewrites the payload of every Synapse packet on its way to and from the socket, for
     /// encryption, compression, obfuscation, or a custom integrity check.
     /// Leave null (the default) to send and receive packets exactly as the engine builds them.
@@ -215,6 +229,11 @@ public sealed class SynapseConfig
     public SecurityConfig Security = new();
 
     /// <summary>
+    /// Limits <see cref="AdditionalSendThreads"/> to three workers in addition to the poll thread.
+    /// </summary>
+    public const int MaximumAdditionalSendThreads = 3;
+
+    /// <summary>
     /// Sentinel value: pass as <see cref="MaximumConcurrentConnections"/> to remove the connection cap.
     /// </summary>
     public const uint DisabledMaximumConcurrentConnections = 0;
@@ -239,6 +258,11 @@ public sealed class SynapseConfig
     /// Stored in place of 0 so hot-path checks can use a single comparison without a separate zero guard.
     /// </summary>
     internal const uint EffectiveUnlimitedValueInt32 = int.MaxValue;
+
+    /// <summary>
+    /// Stores the clamped worker count for the next start.
+    /// </summary>
+    private int _additionalSendThreads;
 
     /// <summary>
     /// Converts a configured <c>uint</c> limit into the value stored for runtime checks, replacing 0 (disabled)
