@@ -3,6 +3,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using SynapseSocket.Connections;
+using SynapseSocket.Packets;
 using SynapseSocket.Core;
 using Xunit;
 using SynapseSocket.Core.Configuration;
@@ -12,6 +13,60 @@ namespace SynapseSocket.Tests.Transport;
 
 public class SegmentationTests
 {
+    [Theory]
+    [InlineData(PacketType.ReliableSegmented, 13, 0x1234)]
+    [InlineData(PacketType.Segmented, 6, 0x5678)]
+    public void Segment_Header_Carries_One_Identifier(PacketType packetType, byte typeByte, ushort identifier)
+    {
+        byte[] header = new byte[5];
+        Assert.Equal(5, PacketHeader.MaximumHeaderSize);
+        Assert.Equal(5, PacketHeader.ComputeHeaderSize(packetType));
+        Assert.Equal(5, PacketHeader.Write(header, packetType, 0x1234, 0x5678, 254, 255));
+        Assert.Equal(new byte[] { typeByte, (byte)identifier, (byte)(identifier >> 8), 254, 255 }, header);
+        for (int length = 0; length < header.Length; length++)
+            Assert.False(PacketHeader.TryRead(header.AsSpan(0, length), out _, out _, out _, out _, out _, out _));
+
+        Assert.True(PacketHeader.TryRead(header, out int size, out PacketType readPacketType, out ushort sequence, out ushort segmentId, out byte index, out byte count));
+        Assert.Equal(header.Length, size);
+        Assert.Equal(packetType, readPacketType);
+        Assert.Equal(packetType == PacketType.ReliableSegmented ? 0x1234 : 0, sequence);
+        Assert.Equal(identifier, segmentId);
+        Assert.Equal(254, index);
+        Assert.Equal(255, count);
+    }
+
+    [Fact]
+    public void Previous_Reliable_Segment_Header_Is_Refused()
+    {
+        byte[] legacyHeader = [7, 1, 0, 2, 0, 0, 2];
+        Assert.False(PacketHeader.TryRead(legacyHeader, out _, out _, out _, out _, out _, out _));
+    }
+
+    [Fact]
+    public void Reliable_Segments_Deliver_Across_Sequence_Wrap()
+    {
+        int port = TestHarness.GetFreePort();
+        using SynapseManager server = new(TestHarness.ServerConfig(port));
+        using SynapseManager client = new(TestHarness.ClientConfig());
+        server.Start();
+        client.Start();
+        SynapseConnection clientSynapseConnection = client.Connect(new IPEndPoint(IPAddress.Loopback, port));
+        Assert.True(TestHarness.PumpUntil(() => clientSynapseConnection.State == ConnectionState.Connected && server.Connections.Count == 1, 2000, server, client));
+        clientSynapseConnection.NextOutgoingSequence = ushort.MaxValue;
+        server.Connections.Connections[0].NextExpectedSequence = ushort.MaxValue;
+        System.Collections.Generic.List<byte[]> received = [];
+        server.PacketReceived += packet => received.Add(packet.Payload.ToArray());
+        byte[] first = new byte[2390];
+        byte[] second = new byte[2391];
+        new Random(42).NextBytes(first);
+        new Random(43).NextBytes(second);
+        client.Send(clientSynapseConnection, first, isReliable: true);
+        client.Send(clientSynapseConnection, second, isReliable: true);
+        Assert.True(TestHarness.PumpUntil(() => received.Count == 2 && clientSynapseConnection.PendingReliableQueue.Count == 0, 3000, server, client));
+        Assert.Equal(first, received[0]);
+        Assert.Equal(second, received[1]);
+    }
+
     [Fact]
     public void Large_Unreliable_Payload_Is_Segmented_And_Reassembled()
     {

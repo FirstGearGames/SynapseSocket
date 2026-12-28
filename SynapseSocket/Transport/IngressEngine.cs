@@ -1250,7 +1250,7 @@ internal sealed partial class IngressEngine
              * segment costs a few bytes, and every report is a full bitmap. It is paced rather than dropped,
              * because a sender whose final acknowledgement was lost recovers the message through it. */
             if ((!isDuplicateSegment || synapseConnection.IsSegmentAckDue(splitMessageIndex, nowTicks, _segmentAckIntervalTicks))
-                && reassembler.TryWriteReceivedBitmap(segmentId, new(_receivedBitmapBuffer), out _))
+                && reassembler.TryWriteReceivedBitmap(segmentId, isReliable: true, new(_receivedBitmapBuffer), out _))
             {
                 synapseConnection.RecordSegmentAck(splitMessageIndex, nowTicks);
                 _sender.SendSegmentAck(synapseConnection, sequence, _receivedBitmapBuffer);

@@ -7,7 +7,7 @@ namespace SynapseSocket.Packets;
 /// <list type="bullet">
 /// <item><see cref="Reliable"/>, <see cref="ReliableBatch"/>, <see cref="Ack"/>, <see cref="ReliableSegmented"/>: sequence number (2 bytes LE).</item>
 /// <item><see cref="Segmented"/>: segment ID (2 bytes LE), segment index (1 byte), segment count (1 byte).</item>
-/// <item><see cref="ReliableSegmented"/>: sequence number, then segment fields.</item>
+/// <item><see cref="ReliableSegmented"/>: sequence number, then segment index and count.</item>
 /// </list>
 /// All other types carry no additional header fields; any further bytes are payload.
 /// <para>
@@ -17,7 +17,7 @@ namespace SynapseSocket.Packets;
 /// <see cref="Batch"/>, <see cref="ReliableBatch"/>, <see cref="Segmented"/> and <see cref="ReliableSegmented"/> end with it too.
 /// </para>
 /// <para>
-/// Byte values strictly greater than <see cref="ReliableBatch"/> are reserved for external protocols
+/// Byte values strictly greater than <see cref="ReliableSegmented"/> are reserved for external protocols
 /// that piggyback on the Synapse UDP socket via <c>SynapseManager.UnknownPacketReceived</c>.
 /// </para>
 /// <para>
@@ -66,9 +66,9 @@ public enum PacketType : byte
     Segmented = 6,
 
     /// <summary>
-    /// Reliable, segmented data payload. Header includes a sequence number then segment fields.
+    /// Reliable segments use the sequence as the identifier. Value 7 is reserved for the former seven-byte layout.
     /// </summary>
-    ReliableSegmented = 7,
+    ReliableSegmented = 13,
 
     /// <summary>
     /// NAT punch probe. Sent to open a NAT table mapping. No payload.

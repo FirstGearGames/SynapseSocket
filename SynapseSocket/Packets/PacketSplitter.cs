@@ -14,7 +14,7 @@ namespace SynapseSocket.Packets;
 public sealed class PacketSplitter : PacketSegmenter
 {
     /// <summary>
-    /// Monotonically increasing counter used to assign unique segment IDs to each split operation.
+    /// Monotonically increasing counter used to assign unique segment IDs to unreliable split operations.
     /// </summary>
     private int _segmentIdCounter;
 
@@ -37,7 +37,8 @@ public sealed class PacketSplitter : PacketSegmenter
     public List<ArraySegment<byte>> Split(ReadOnlySpan<byte> payload, bool isReliable, out int segmentCount, ushort sequence, out byte[] backingBuffer, int sessionTokenSize = 0)
     {
         PacketType type = isReliable ? PacketType.ReliableSegmented : PacketType.Segmented;
-        int segmentPayloadSize = (int)MaximumTransmissionUnit - PacketHeader.ComputeHeaderSize(type) - sessionTokenSize;
+        const int headerSize = PacketHeader.TypeSize + PacketHeader.SegmentSize;
+        int segmentPayloadSize = (int)MaximumTransmissionUnit - headerSize - sessionTokenSize;
 
         if (segmentPayloadSize <= 0)
             throw new InvalidOperationException("MTU too small for segmentation headers.");
@@ -48,11 +49,9 @@ public sealed class PacketSplitter : PacketSegmenter
             throw new InvalidOperationException("Payload requires " + totalSegments + " segments but limit is " + MaximumSegments + ".");
 
         segmentCount = totalSegments;
-        ushort segmentId = (ushort)Interlocked.Increment(ref _segmentIdCounter);
-        int headerSize = PacketHeader.ComputeHeaderSize(type);
+        ushort segmentId = isReliable ? sequence : (ushort)Interlocked.Increment(ref _segmentIdCounter);
 
         // Single backing buffer: all N segment packets packed contiguously, each followed by its session token room.
-        // N * headerSize is a slight over-estimate because the last segment payload may be smaller, but renting a touch more is cheaper than computing the exact size.
         int totalBufferSize = totalSegments * (headerSize + sessionTokenSize) + payload.Length;
         backingBuffer = TrackedArrayPool<byte>.Rent(totalBufferSize);
         List<ArraySegment<byte>> segments = ListPool<ArraySegment<byte>>.Rent();

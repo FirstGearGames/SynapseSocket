@@ -857,7 +857,7 @@ public sealed class SecuritySweepTests
         int segmentPayloadLength = (int)server.MaximumTransmissionUnit - PacketHeader.ComputeHeaderSize(PacketType.ReliableSegmented);
         PacedSender pacedSender = new(attacker, target, server);
 
-        // Every assembly names sequence 0, the one the receiver waits on, under a segment id of its own.
+        // Sequence zero identifies one assembly even when the caller supplies different legacy IDs.
         for (ushort segmentId = 1; segmentId <= AssemblyCount; segmentId++)
         {
             for (int segmentIndex = 0; segmentIndex < SentSegmentCount; segmentIndex++)
@@ -869,6 +869,7 @@ public sealed class SecuritySweepTests
         long assemblyBytes = MeasureAssemblyBytes(attackerConnection, lastSegmentId: AssemblyCount, segmentPayloadLength);
         long byteAllowance = server.Config.Security.MaximumBytesPerSecond;
 
+        Assert.True(assemblyBytes > 0);
         Assert.True(assemblyBytes <= byteAllowance, $"[{assemblyBytes}] payload bytes held in assemblies on the awaited sequence against an allowance of [{byteAllowance}]");
     }
 
@@ -1138,7 +1139,7 @@ public sealed class SecuritySweepTests
     }
 
     /// <summary>
-    /// SYNREL-3: duplicates of a segment the receiver already holds must not each draw a segment acknowledgement, which turns a 7-byte
+    /// SYNREL-3: duplicates of a segment the receiver already holds must not each draw a segment acknowledgement, which turns a 5-byte
     /// datagram into a 35-byte one.
     /// </summary>
     [Fact]
@@ -1164,7 +1165,7 @@ public sealed class SecuritySweepTests
         byte[] lastSegment = [(byte)PacketType.ReliableSegmented, 0, 0, 1, 0, 254, 255, 0xAA];
         attacker.SendTo(lastSegment, target);
 
-        // The same segment again and again, with no payload: 7 bytes each.
+        // The same segment again and again, with no payload: 5 bytes each.
         byte[] duplicateSegment = [(byte)PacketType.ReliableSegmented, 0, 0, 1, 0, 254, 255];
 
         for (int i = 0; i < DuplicateCount; i++)
@@ -2046,9 +2047,9 @@ public sealed class SecuritySweepTests
         long assemblyBytes = 0;
         byte[] receivedBitmap = new byte[PacketHeader.SegmentAckBitmapSize];
 
-        for (ushort segmentId = 1; segmentId <= lastSegmentId; segmentId++)
+        for (ushort segmentId = 0; segmentId <= lastSegmentId; segmentId++)
         {
-            if (synapseConnection.Reassembler is null || !synapseConnection.Reassembler.TryWriteReceivedBitmap(segmentId, new(receivedBitmap), out _))
+            if (synapseConnection.Reassembler is null || !synapseConnection.Reassembler.TryWriteReceivedBitmap(segmentId, isReliable: true, new(receivedBitmap), out _))
                 continue;
 
             foreach (byte bitmapByte in receivedBitmap)

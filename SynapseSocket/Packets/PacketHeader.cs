@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 
 namespace SynapseSocket.Packets;
@@ -8,15 +9,19 @@ namespace SynapseSocket.Packets;
 /// Layout:
 ///   [0]      : PacketType (1 byte)
 ///   [1..2]   : Sequence number (UInt16, little-endian), only for <see cref="PacketType.Reliable"/>, <see cref="PacketType.ReliableBatch"/>, <see cref="PacketType.Ack"/>, <see cref="PacketType.ReliableSegmented"/>
-///   [3..4]   : Segment Id (UInt16), only for <see cref="PacketType.Segmented"/> and <see cref="PacketType.ReliableSegmented"/>
-///   [5]      : Segment Index (Byte), only for <see cref="PacketType.Segmented"/> and <see cref="PacketType.ReliableSegmented"/>
-///   [6]      : Segment Count (Byte), only for <see cref="PacketType.Segmented"/> and <see cref="PacketType.ReliableSegmented"/>
+///   [1..2]   : Segment ID for unreliable segments. Reliable segments reuse their sequence.
+///   [3]      : Segment Index (Byte), only for <see cref="PacketType.Segmented"/> and <see cref="PacketType.ReliableSegmented"/>
+///   [4]      : Segment Count (Byte), only for <see cref="PacketType.Segmented"/> and <see cref="PacketType.ReliableSegmented"/>
 ///   [...]    : Payload
 ///   [last 4] : Session token, only for <see cref="PacketType.Disconnect"/>, <see cref="PacketType.KeepAlive"/>, <see cref="PacketType.Ack"/> and <see cref="PacketType.SegmentAck"/> between peers that both advertise <see cref="SessionTokenVersion"/>, and for every data packet between peers whose handshakes both set <see cref="DataSessionTokenFlag"/>
 /// Explicit little-endian ordering is used for cross-platform consistency.
 /// </summary>
 public static class PacketHeader
 {
+    /// <summary>
+    /// Retired seven-byte reliable segment format.
+    /// </summary>
+    private const byte PreviousReliableSegmentType = 7;
     /// <summary>
     /// Size in bytes of the mandatory type field.
     /// </summary>
@@ -29,7 +34,7 @@ public static class PacketHeader
     /// packet transform. This is the single boundary every such check shares, so it moves with the enum rather than
     /// being hard-coded against whichever member happened to be last when a check was written.
     /// </summary>
-    public const byte HighestPacketTypeByte = (byte)PacketType.ReliableBatch;
+    public const byte HighestPacketTypeByte = (byte)PacketType.ReliableSegmented;
 
     /// <summary>
     /// Size in bytes of the reliable sequence field when present.
@@ -44,7 +49,7 @@ public static class PacketHeader
     /// <summary>
     /// Maximum theoretical header size (all optional fields present).
     /// </summary>
-    public const int MaximumHeaderSize = TypeSize + SequenceSize + SegmentSize;
+    public const int MaximumHeaderSize = TypeSize + SegmentSize;
     /// <summary>
     /// The former name of <see cref="MaximumHeaderSize"/>.
     /// </summary>
@@ -140,7 +145,7 @@ public static class PacketHeader
         PacketType.Ack               => TypeSize + SequenceSize,
         PacketType.SegmentAck        => TypeSize + SequenceSize,
         PacketType.Segmented         => TypeSize + SegmentSize,
-        PacketType.ReliableSegmented => TypeSize + SequenceSize + SegmentSize,
+        PacketType.ReliableSegmented => TypeSize + SegmentSize,
         _                            => TypeSize
     };
 
@@ -150,24 +155,23 @@ public static class PacketHeader
     /// </summary>
     public static int Write(Span<byte> buffer, PacketType type, ushort sequence, ushort segmentId, byte segmentIndex, byte segmentCount)
     {
-        int offset = 0;
-        buffer[offset++] = (byte)type;
-
-        if (type is PacketType.Reliable or PacketType.ReliableBatch or PacketType.Ack or PacketType.ReliableSegmented or PacketType.SegmentAck)
+        buffer[0] = (byte)type;
+        if (type is PacketType.Segmented or PacketType.ReliableSegmented)
         {
-            buffer[offset++] = (byte)(sequence & 0xFF);
-            buffer[offset++] = (byte)((sequence >> 8) & 0xFF);
+            ushort identifier = type == PacketType.ReliableSegmented ? sequence : segmentId;
+            BinaryPrimitives.WriteUInt16LittleEndian(buffer[1..], identifier);
+            buffer[3] = segmentIndex;
+            buffer[4] = segmentCount;
+            return TypeSize + SegmentSize;
         }
 
-        if (type == PacketType.Segmented || type == PacketType.ReliableSegmented)
+        if (type is PacketType.Reliable or PacketType.ReliableBatch or PacketType.Ack or PacketType.SegmentAck)
         {
-            buffer[offset++] = (byte)(segmentId & 0xFF);
-            buffer[offset++] = (byte)((segmentId >> 8) & 0xFF);
-            buffer[offset++] = segmentIndex;
-            buffer[offset++] = segmentCount;
+            BinaryPrimitives.WriteUInt16LittleEndian(buffer[1..], sequence);
+            return TypeSize + SequenceSize;
         }
 
-        return offset;
+        return TypeSize;
     }
 
     /// <summary>
@@ -190,7 +194,7 @@ public static class PacketHeader
     /// <param name="headerSize">On success, the number of bytes consumed by the header.</param>
     /// <param name="type">The declared packet type.</param>
     /// <param name="sequence">The sequence number, or 0 when the type carries none.</param>
-    /// <param name="segmentId">The segment id, or 0 when the type carries none.</param>
+    /// <param name="segmentId">The sequence for reliable segments, the independent ID for unreliable segments, otherwise 0.</param>
     /// <param name="segmentIndex">The segment index, or 0 when the type carries none.</param>
     /// <param name="segmentCount">The segment count, or 0 when the type carries none.</param>
     /// <returns>True when the header parsed cleanly.</returns>
@@ -212,30 +216,37 @@ public static class PacketHeader
         if (buffer.Length < TypeSize)
             return false;
 
-        int offset = 0;
-        type = (PacketType)buffer[offset++];
-
-        if (type is PacketType.Reliable or PacketType.ReliableBatch or PacketType.Ack or PacketType.ReliableSegmented or PacketType.SegmentAck)
+        type = (PacketType)buffer[0];
+        if (type is PacketType.Segmented or PacketType.ReliableSegmented)
         {
-            if (buffer.Length < offset + SequenceSize)
+            if (buffer.Length < TypeSize + SegmentSize)
                 return false;
 
-            sequence = (ushort)(buffer[offset] | (buffer[offset + 1] << 8));
-            offset += 2;
-        }
+            segmentId = BinaryPrimitives.ReadUInt16LittleEndian(buffer[1..]);
+            if (type == PacketType.ReliableSegmented)
+                sequence = segmentId;
 
-        if (type == PacketType.Segmented || type == PacketType.ReliableSegmented)
+            segmentIndex = buffer[3];
+            segmentCount = buffer[4];
+            headerSize = TypeSize + SegmentSize;
+        }
+        else if (type is PacketType.Reliable or PacketType.ReliableBatch or PacketType.Ack or PacketType.SegmentAck)
         {
-            if (buffer.Length < offset + SegmentSize)
+            if (buffer.Length < TypeSize + SequenceSize)
                 return false;
 
-            segmentId = (ushort)(buffer[offset] | (buffer[offset + 1] << 8));
-            segmentIndex = buffer[offset + 2];
-            segmentCount = buffer[offset + 3];
-            offset += 4;
+            sequence = BinaryPrimitives.ReadUInt16LittleEndian(buffer[1..]);
+            headerSize = TypeSize + SequenceSize;
+        }
+        else
+        {
+            // The former reliable segment layout has a separate ID and cannot be decoded as a compact segment.
+            if (buffer[0] == PreviousReliableSegmentType)
+                return false;
+
+            headerSize = TypeSize;
         }
 
-        headerSize = offset;
         return true;
     }
 
