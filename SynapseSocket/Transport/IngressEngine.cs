@@ -34,7 +34,7 @@ internal sealed partial class IngressEngine
     /// </summary>
     internal event PayloadDeliveredHandler? PayloadDelivered;
     /// <summary>
-    /// Reports a peer's failed reliable split outside ordered delivery.
+    /// Reports a peer's failed reliable split in delivery order.
     /// </summary>
     internal event Action<SynapseConnection, ushort>? RemoteSplitFailed;
     /// <summary>
@@ -1033,10 +1033,10 @@ internal sealed partial class IngressEngine
             return;
         }
 
-        // A delayed or duplicated fault must not touch a real message using this same sequence.
+        // The marker occupies one reliable position. Even empty application messages own a non-null buffer.
         if (type == PacketType.ReliableSegmented && segmentIndex == PacketHeader.SegmentFaultIndex && segmentCount == 0 && payloadLength == 0)
         {
-            RemoteSplitFailed?.Invoke(synapseConnection, sequence);
+            DeliverOrdered(synapseConnection, sequence, default);
             return;
         }
 
@@ -1498,11 +1498,11 @@ internal sealed partial class IngressEngine
         // Most arrivals have nothing waiting behind them. When a gap closes, take the next payload in one lookup.
         if (synapseConnection.ReorderBuffer.Count == 0 || !synapseConnection.ReorderBuffer.Remove(synapseConnection.NextExpectedSequence, out ReliablePayload nextPayload))
         {
-            DeliverReliable(synapseConnection, (payload, isBatch));
+            DeliverReliable(synapseConnection, (payload, isBatch), sequence);
             return;
         }
 
-        DeliverReorderedBatch(synapseConnection, (payload, isBatch), nextPayload);
+        DeliverReorderedBatch(synapseConnection, (payload, isBatch), nextPayload, sequence);
     }
 
     /// <summary>
@@ -1511,7 +1511,8 @@ internal sealed partial class IngressEngine
     /// <param name="synapseConnection">The connection whose gap just closed.</param>
     /// <param name="payload">The reliable payload that closed the gap.</param>
     /// <param name="nextPayload">The first buffered payload after the gap.</param>
-    private void DeliverReorderedBatch(SynapseConnection synapseConnection, ReliablePayload payload, ReliablePayload nextPayload)
+    /// <param name="firstSequence">Sequence that closed the gap, before advancing through the queued messages.</param>
+    private void DeliverReorderedBatch(SynapseConnection synapseConnection, ReliablePayload payload, ReliablePayload nextPayload, ushort firstSequence)
     {
         /* This packet closed a gap, so drain everything now contiguous. The batch is assembled before any handler
          * runs, so the reorder buffer and sequence are fully settled if a callback re-enters the engine. */
@@ -1532,14 +1533,18 @@ internal sealed partial class IngressEngine
         {
             while (nextIndex < toDeliver.Count && IsRunning && !synapseConnection.IsTornDown && synapseConnection.CanReceiveData)
             {
-                DeliverReliable(synapseConnection, toDeliver[nextIndex++]);
+                ushort sequence = unchecked((ushort)(firstSequence + nextIndex));
+                DeliverReliable(synapseConnection, toDeliver[nextIndex++], sequence);
             }
         }
         finally
         {
             // The manager returns the current payload even when a listener throws. Only the unclaimed tail remains here.
             for (; nextIndex < toDeliver.Count; nextIndex++)
-                TrackedArrayPool<byte>.Return(toDeliver[nextIndex].Payload.Array!);
+            {
+                if (toDeliver[nextIndex].Payload.Array is { } buffer)
+                    TrackedArrayPool<byte>.Return(buffer);
+            }
 
             toDeliver.Clear();
         }

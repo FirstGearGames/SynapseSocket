@@ -251,6 +251,32 @@ public class PacketTransformTests
     }
 
     /// <summary>
+    /// A lost fault must be retried before the receiver delivers the following reliable message.
+    /// </summary>
+    [Fact]
+    public void Lost_Split_Fault_Is_Retried_In_Order()
+    {
+        int port = TestHarness.GetFreePort();
+        SegmentDroppingRecordingTransform serverTransform = new(dropFirstReliableSegment: true);
+        using SynapseManager server = new(TestHarness.ServerConfig(port, config => config.PacketTransform = serverTransform));
+        using SynapseManager client = new(TestHarness.ClientConfig(config =>
+        {
+            config.PacketTransform = new SegmentDroppingRecordingTransform(dropFirstReliableSegment: false);
+            config.Segment.MaximumSegments = 2;
+        }));
+
+        SynapseConnection synapseConnection = ConnectPeers(server, client, port);
+        System.Collections.Generic.List<int> order = [];
+        server.RemoteSplitFailed += (_, sequence) => order.Add(sequence);
+        server.PacketReceived += packet => order.Add(packet.Payload[0]);
+        Assert.Throws<InvalidOperationException>(() => client.Send(synapseConnection, new byte[4096], isReliable: true));
+        client.Send(synapseConnection, new byte[] { 42 }, isReliable: true);
+        Assert.True(TestHarness.PumpUntil(() => order.Count == 2 && synapseConnection.PendingReliableQueue.Count == 0, 10000, server, client));
+        Assert.True(serverTransform.HasDroppedSegment);
+        Assert.Equal(new[] { 0, 42 }, order);
+    }
+
+    /// <summary>
     /// Proves a <see cref="PacketType.SegmentAck"/> is carried through the transform rather than slipping onto the wire
     /// untouched. The server's inbound transform drops the first reliable segment, which makes the server answer with a
     /// SegmentAck selective repair; the transform then has to be the one that produced that datagram's wire bytes.
@@ -344,6 +370,11 @@ public class PacketTransformTests
         /// Set once the first inbound reliable segment has been dropped, so later segments and retransmits flow.
         /// </summary>
         private bool _hasDroppedSegment;
+
+        /// <summary>
+        /// Whether the first inbound reliable segment has been discarded.
+        /// </summary>
+        internal bool HasDroppedSegment => _hasDroppedSegment;
         /// <summary>
         /// Size in bytes of the marker prepended to every transformed payload.
         /// </summary>

@@ -30,8 +30,8 @@ public sealed partial class SynapseManager : IDisposable
     public event PacketReceivedHandler? PacketReceived;
 
     /// <summary>
-    /// Reports that a peer could not split an outgoing reliable message. The second argument is its unused sequence,
-    /// which the peer can reuse immediately. This diagnostic may be lost, duplicated or delayed and never advances delivery.
+    /// Reports a peer's failed reliable split in delivery order. The second argument is the sequence consumed by
+    /// the fault marker. The peer retries the marker until acknowledged or the connection closes.
     /// </summary>
     public event Action<SynapseConnection, ushort>? RemoteSplitFailed;
     /// <summary>

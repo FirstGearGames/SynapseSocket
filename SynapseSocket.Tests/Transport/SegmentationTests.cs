@@ -78,18 +78,20 @@ public class SegmentationTests
         byte[] payload = new byte[capacity * 2];
         new Random(42).NextBytes(payload);
         Assert.Throws<InvalidOperationException>(() => client.Send(clientSynapseConnection, new byte[payload.Length + 1], isReliable));
-        Assert.Equal(ushort.MaxValue, clientSynapseConnection.NextOutgoingSequence);
-        Assert.True(TestHarness.PumpUntil(() => faultCount == 1, 2000, server, client));
+        Assert.Equal(0, clientSynapseConnection.NextOutgoingSequence);
+        Assert.True(clientSynapseConnection.PendingReliableQueue.ContainsKey(ushort.MaxValue));
+        Assert.True(TestHarness.PumpUntil(() => faultCount == 1 && clientSynapseConnection.PendingReliableQueue.Count == 0, 3000, server, client));
         Assert.Same(serverSynapseConnection, faultSynapseConnection);
         Assert.Equal(ushort.MaxValue, faultSequence);
-        Assert.Equal(ushort.MaxValue, serverSynapseConnection.NextExpectedSequence);
+        Assert.Equal(0, serverSynapseConnection.NextExpectedSequence);
         Assert.Equal(0, delivered);
         Assert.Equal(0, clientSynapseConnection.PendingReliableQueue.Count);
 
         client.Send(clientSynapseConnection, payload, isReliable);
         Assert.True(TestHarness.PumpUntil(() => delivered == 1 && clientSynapseConnection.PendingReliableQueue.Count == 0, 3000, server, client));
         Assert.Equal(payload, received);
-        Assert.Equal(0, serverSynapseConnection.NextExpectedSequence);
+        Assert.Equal(1, serverSynapseConnection.NextExpectedSequence);
+        Assert.Equal(1, faultCount);
 
         void Configure(SynapseConfig synapseConfig)
         {
@@ -100,7 +102,7 @@ public class SegmentationTests
     }
 
     [Fact]
-    public void Delayed_Fault_Leaves_The_Reused_Sequence_Intact()
+    public void Ordered_Fault_Leaves_The_Next_Assembly_Intact()
     {
         int port = TestHarness.GetFreePort();
         using SynapseManager server = new(TestHarness.ServerConfig(port));
@@ -113,29 +115,40 @@ public class SegmentationTests
         int faultCount = 0;
         int delivered = 0;
         byte[]? received = null;
-        server.RemoteSplitFailed += (_, _) => faultCount++;
+        ushort faultSequence = 0;
+        server.RemoteSplitFailed += (_, sequence) =>
+        {
+            faultSequence = sequence;
+            faultCount++;
+        };
         server.PacketReceived += packet =>
         {
             delivered++;
             received = packet.Payload.ToArray();
         };
 
-        byte[] first = [(byte)PacketType.ReliableSegmented, 0, 0, 0, 2, 42];
-        byte[] fault = [(byte)PacketType.ReliableSegmented, 0, 0, byte.MaxValue, 0];
-        byte[] last = [(byte)PacketType.ReliableSegmented, 0, 0, 1, 2, 43];
+        byte[] first = [(byte)PacketType.ReliableSegmented, 2, 0, 0, 2, 42];
+        byte[] fault = [(byte)PacketType.ReliableSegmented, 1, 0, byte.MaxValue, 0];
+        byte[] last = [(byte)PacketType.ReliableSegmented, 2, 0, 1, 2, 43];
         client.SendRaw(clientSynapseConnection.RemoteEndPoint, first);
-        Assert.True(TestHarness.PumpUntil(() => serverSynapseConnection.SplitMessageCount == 1, 2000, server, client));
         client.SendRaw(clientSynapseConnection.RemoteEndPoint, fault);
-        Assert.True(TestHarness.PumpUntil(() => faultCount == 1, 2000, server, client));
+        Assert.True(TestHarness.PumpUntil(() => serverSynapseConnection.SplitMessageCount == 1 && serverSynapseConnection.ReorderBuffer.Count == 1, 2000, server, client));
+        Assert.Equal(0, faultCount);
         Assert.Equal(0, serverSynapseConnection.NextExpectedSequence);
-        Assert.Equal(1, serverSynapseConnection.SplitMessageCount);
-        client.SendRaw(clientSynapseConnection.RemoteEndPoint, last);
-        Assert.True(TestHarness.PumpUntil(() => delivered == 1, 2000, server, client));
-        Assert.Equal(new byte[] { 42, 43 }, received);
         client.SendRaw(clientSynapseConnection.RemoteEndPoint, fault);
-        Assert.True(TestHarness.PumpUntil(() => faultCount == 2, 2000, server, client));
-        Assert.Equal(1, serverSynapseConnection.NextExpectedSequence);
+        client.SendRaw(clientSynapseConnection.RemoteEndPoint, new byte[] { (byte)PacketType.Reliable, 0, 0 });
+        Assert.True(TestHarness.PumpUntil(() => faultCount == 1, 2000, server, client));
+        Assert.Equal(1, faultSequence);
         Assert.Equal(1, delivered);
+        Assert.Empty(received!);
+        Assert.Equal(2, serverSynapseConnection.NextExpectedSequence);
+        Assert.Equal(1, serverSynapseConnection.SplitMessageCount);
+        client.SendRaw(clientSynapseConnection.RemoteEndPoint, fault);
+        client.SendRaw(clientSynapseConnection.RemoteEndPoint, last);
+        Assert.True(TestHarness.PumpUntil(() => delivered == 2, 2000, server, client));
+        Assert.Equal(new byte[] { 42, 43 }, received);
+        Assert.Equal(1, faultCount);
+        Assert.Equal(3, serverSynapseConnection.NextExpectedSequence);
         Assert.Equal(0, serverSynapseConnection.SplitMessageCount);
     }
 

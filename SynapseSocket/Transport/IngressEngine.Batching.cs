@@ -11,8 +11,14 @@ internal sealed partial class IngressEngine
     /// Dispatches a reliable sequence after ordering. The manager owns a single payload rental,
     /// while a shared batch rental stays here through the last callback.
     /// </summary>
-    private void DeliverReliable(SynapseConnection synapseConnection, (ArraySegment<byte> Payload, bool IsBatch) packet)
+    private void DeliverReliable(SynapseConnection synapseConnection, (ArraySegment<byte> Payload, bool IsBatch) packet, ushort sequence)
     {
+        if (packet.Payload.Array is null)
+        {
+            RemoteSplitFailed?.Invoke(synapseConnection, sequence);
+            return;
+        }
+
         if (!packet.IsBatch)
         {
             PayloadDelivered?.Invoke(synapseConnection, packet.Payload, isReliable: true, isPayloadRented: true);

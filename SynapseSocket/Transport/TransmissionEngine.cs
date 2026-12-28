@@ -197,25 +197,6 @@ public sealed partial class TransmissionEngine
     }
 
     /// <summary>
-    /// Reports a rejected split once without placing it in the reliable queue or consuming its sequence.
-    /// </summary>
-    private void SendSegmentFault(SynapseConnection synapseConnection, ushort sequence, uint maximumTransmissionUnit)
-    {
-        int headerSize = PacketHeader.ComputeHeaderSize(PacketType.ReliableSegmented);
-        bool isTokenEnabled = synapseConnection.DataSessionTokenState == DataSessionTokenState.Enabled;
-        int length = headerSize + (isTokenEnabled ? PacketHeader.SessionTokenSize : 0);
-        if (synapseConnection.State != ConnectionState.Connected || length > maximumTransmissionUnit)
-            return;
-
-        byte[] buffer = TrackedArrayPool<byte>.Rent(length);
-        PacketHeader.Write(buffer, PacketType.ReliableSegmented, sequence, sequence, PacketHeader.SegmentFaultIndex, 0);
-        if (isTokenEnabled)
-            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(headerSize), synapseConnection.RemoteSessionToken);
-
-        SendAndPoolBuffer(new(buffer, 0, length), synapseConnection);
-    }
-
-    /// <summary>
     /// Releases any latency-simulator-delayed packets whose due time has elapsed. Called once per engine poll.
     /// Runs whether or not the simulator is enabled, so packets parked before it was turned off are still delivered.
     /// </summary>
@@ -289,14 +270,19 @@ public sealed partial class TransmissionEngine
     /// <param name="payload">The application payload to send reliably.</param>
     /// <param name="isBatch">Whether the payload contains multiple length-prefixed messages.</param>
     /// <returns>Whether the packet was sent, queued, or dropped. A dropped packet never took a sequence number.</returns>
-    internal SendResult SendReliableUnsegmented(SynapseConnection synapseConnection, ArraySegment<byte> payload, bool isBatch = false)
+    internal SendResult SendReliableUnsegmented(SynapseConnection synapseConnection, ArraySegment<byte> payload, bool isBatch = false) =>
+        SendReliableDatagram(synapseConnection, payload, isBatch ? PacketType.ReliableBatch : PacketType.Reliable);
+
+    /// <summary>
+    /// Sends one reliable packet, including a split fault that occupies the rejected message's sequence.
+    /// </summary>
+    private SendResult SendReliableDatagram(SynapseConnection synapseConnection, ArraySegment<byte> payload, PacketType type)
     {
         /* Refused with a result rather than an exception: a peer that stops acknowledging fills the backlog, and an exception would then
          * be thrown, allocated and usually logged on every reliable send to it until the retry limit drops it. */
         if (synapseConnection.PendingReliableQueue.Count >= _config.Reliable.MaximumPendingPackets)
             return SendResult.Dropped;
 
-        PacketType type = isBatch ? PacketType.ReliableBatch : PacketType.Reliable;
         bool isSessionTokenAppended = synapseConnection.DataSessionTokenState is DataSessionTokenState.Enabled;
         int packetLength = PacketHeader.ComputeHeaderSize(type) + payload.Count;
         int totalLength = isSessionTokenAppended ? packetLength + PacketHeader.SessionTokenSize : packetLength;
@@ -312,7 +298,7 @@ public sealed partial class TransmissionEngine
                 return SendResult.Dropped;
         }
 
-        ushort sequence = synapseConnection.NextOutgoingSequence++;
+        ushort sequence = synapseConnection.NextOutgoingSequence;
 
         /* The room for the token is kept even while the session waits on its handshake, when the token is not written, so it can be written
          * once the session is established and the resends carry it. */
@@ -327,6 +313,7 @@ public sealed partial class TransmissionEngine
         pendingReliable.Initialize(segments, packetBuffer, isQueued ? SynapseConnection.PendingReliable.UnsetSentTicks : nowTicks);
 
         ParkPendingReliable(synapseConnection, sequence, pendingReliable);
+        synapseConnection.NextOutgoingSequence++;
 
         if (isQueued)
         {
@@ -385,18 +372,20 @@ public sealed partial class TransmissionEngine
         {
             try
             {
-                SendSegmentFault(synapseConnection, sequence, splitter.MaximumTransmissionUnit);
+                // The marker owns this sequence only once it can be tracked for retransmission.
+                if (PacketHeader.MaximumHeaderSize + sessionTokenReservedSize <= splitter.MaximumTransmissionUnit)
+                    SendReliableDatagram(synapseConnection, default, PacketType.ReliableSegmented);
             }
             catch (Exception sendException)
             {
-                // Failure of the optional notice must never replace the original size error.
-                splitException.Data[nameof(SendSegmentFault)] = sendException;
+                // Failure of the fault marker must never replace the original size error.
+                splitException.Data[nameof(SendReliableDatagram)] = sendException;
             }
 
             throw;
         }
 
-        // Only a successfully split message can occupy a position in the reliable stream.
+        // The fault path above consumes its own sequence. A successful split takes this one.
         if (isReliable)
             synapseConnection.NextOutgoingSequence++;
 
@@ -1008,7 +997,9 @@ public sealed partial class TransmissionEngine
     /// <returns>The packet's length, including the token when one was written.</returns>
     private static int BuildDataPacket(Span<byte> destination, PacketType type, ushort sequence, ReadOnlySpan<byte> payload, SynapseConnection synapseConnection, bool isSessionTokenAppended)
     {
-        int packetLength = PacketHeader.BuildPacket(destination, type, sequence, segmentId: 0, segmentIndex: 0, segmentCount: 0, payload);
+        // Actual segments are written by PacketSplitter. The only single-datagram split here is the fault marker.
+        byte segmentIndex = type == PacketType.ReliableSegmented ? PacketHeader.SegmentFaultIndex : (byte)0;
+        int packetLength = PacketHeader.BuildPacket(destination, type, sequence, segmentId: 0, segmentIndex, segmentCount: 0, payload);
 
         if (!isSessionTokenAppended)
             return packetLength;

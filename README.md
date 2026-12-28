@@ -169,7 +169,7 @@ A single unsegmented packet carries `MaximumPayloadSize` bytes, which is the MTU
 
 **Upgrade both peers together.** Reliable segments now use type 13 and carry the 16-bit reliable sequence once, followed by a one-byte index and one-byte count. The previous type 7 carried a second identifier. The formats are incompatible and the handshake does not negotiate a fallback. Unreliable segments retain type 6 and their independent identifier.
 
-If a reliable split exceeds the segment limit, the sender throws `InvalidOperationException` and keeps its sequence available for the next message. This also applies to unreliable sends promoted through `SegmentReliable`. On an established connection the sender attempts one diagnostic datagram. The peer receives `SynapseManager.RemoteSplitFailed` with the connection and unused sequence. The notice carries index 255, count 0 and no payload. Valid indexes stop at 254. The receiver never acknowledges this notice or advances delivery for it. A notice may be lost, repeated or arrive after the sequence has been reused.
+If a reliable split exceeds the segment limit, the sender throws `InvalidOperationException` and sends a reliable fault marker in place of the rejected message. This also applies to unreliable sends promoted through `SegmentReliable`. The marker uses segment index 255 with count 0 and no payload. Real indexes stop at 254. The receiver acknowledges it and raises `SynapseManager.RemoteSplitFailed` once in reliable order, with the connection and the marker's sequence. The next message uses the next sequence. If the marker cannot fit or be queued, no sequence is consumed. Upgrade both peers together because older receivers do not acknowledge this marker.
 
 `Send` returns a `SendResult`. Without the send throttle it is `Sent`, or `Dropped` for a reliable payload sent while `Reliable.MaximumPendingPackets` (256) reliable messages already await acknowledgement. With `SendThrottle.Enabled`, each connection sends at most `SendThrottle.MaximumBytesPerRelease` in one release, and starts its next release no sooner than `SendThrottle.MinimumReleaseIntervalMilliseconds` later. A send the open release cannot cover waits in that connection's send queue and returns `Queued`, and `Poll` sends it once a release covers it, in order. This spreads a large burst out so it does not overflow the receiver's socket buffer, which a stock Linux peer caps at about 208 KB. The queue holds at most `SendThrottle.MaximumQueuedBytes`. When a send would take it past that, `SendQueueFullAction.SendOldest` (the default) sends the oldest queued datagrams at once to make room, and `DropNewest` refuses the new payload and returns `Dropped`. A dropped reliable payload never takes a sequence number, so it does not stall the peer's reliable stream, and a segmented payload is dropped whole unless the queue has room for every segment. A queued reliable message's resend timer starts only when it actually leaves. The queue holds no memory until a send first has to wait, and gives it back when it drains. Handshakes, acknowledgements, keep-alives and disconnects are never throttled, and anything still queued when a connection closes is discarded.
 
@@ -585,7 +585,7 @@ SynapseSocket.Tests/                   the test suite
 
 ## Tests
 
-311 xUnit tests in 26 suites. Almost all of them spin up real engines over loopback UDP sockets, with no mocking. Adversarial tests send hand-built datagrams from a plain `Socket`, the same thing a hostile peer on the network does.
+312 xUnit tests in 26 suites. Almost all of them spin up real engines over loopback UDP sockets, with no mocking. Adversarial tests send hand-built datagrams from a plain `Socket`, the same thing a hostile peer on the network does.
 
 | Suite | Tests | Coverage |
 |---|---|---|
@@ -598,12 +598,12 @@ SynapseSocket.Tests/                   the test suite
 | `ConnectionsListIntegrityTests` | 3 | Every connection's recorded list index matching its slot across removals |
 | `ConnectionReleasedTests` | 20 | One release per connection on close, stop, disposal and reconnect. Covers nested polling, successive gaps in reliable delivery and stopping during a batch. |
 | `DisconnectAfterDeliveryTests` | 3 | Final reliable message delivery after loss and suppression of new and reordered payloads during graceful close |
-| `SegmentationTests` | 21 | Failed splits, delayed fault notices, Compact headers, legacy rejection, sequence wrap, large payload reassembly, channel selection and rejection across all segmentation settings, a declared assembly size above `MaximumReassembledPacketBytes` rejected |
+| `SegmentationTests` | 21 | Failed splits, ordered fault markers, compact headers, legacy rejection, sequence wrap, large payload reassembly, channel selection and rejection across all segmentation settings, a declared assembly size above `MaximumReassembledPacketBytes` rejected |
 | `OutOfOrderTests` | 3 | Reordered segmented and unsegmented traffic arriving intact |
 | `SendThrottleTests` | 12 | The send throttle off by default, a burst spread over releases, both full-queue actions, queued reliable messages not resent early, a forged acknowledgement of a queued message ignored, segmented payloads queued intact or dropped whole, a warm burst allocating nothing, and with data session tokens queued payloads arriving intact and a split admitted only when the queue holds every segment with its token |
 | `SendBatchTests` | 14 | Batched message delivery and flushing |
 | `ParallelSendTests` | 9 | Parallel submission, eligibility and per-peer delivery |
-| `PacketTransformTests` | 10 | `IPacketTransform` end to end through the public API |
+| `PacketTransformTests` | 11 | `IPacketTransform` end to end through the public API |
 | `ExampleXorPacketTransformTests` | 5 | The XOR example, with the masking observed on the wire |
 | `NatTraversalTests` | 6 | Probe, challenge, echo and handshake; a forged token drawing an echo rather than a handshake; an already-echoed challenge never echoed again; probe rate limiting; a simultaneous punch |
 | `ExploitDefenseTests` | 11 | Oversized and garbage packets, rate floods, blacklisting, malformed headers, handler overrides |

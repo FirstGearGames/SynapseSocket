@@ -20,7 +20,7 @@ public sealed class SegmentConfig
     public UnreliableSegmentMode UnreliableMode = UnreliableSegmentMode.SegmentUnreliable;
 
     /// <summary>
-    /// Maximum number of segments per message on send and receive. An oversized split throws before consuming a reliable sequence.
+    /// Maximum number of segments per message on send and receive. A rejected reliable split throws and sends a reliable fault marker when it fits.
     /// Set to <see cref="DisabledMaximumSegments"/> (0) to disable the check (allows up to the protocol maximum of 255 segments).
     /// Payloads that declare more segments than this limit are treated as a protocol violation.
     /// </summary>
