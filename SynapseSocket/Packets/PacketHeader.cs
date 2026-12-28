@@ -47,6 +47,11 @@ public static class PacketHeader
     public const int SegmentSize = 4;
 
     /// <summary>
+    /// A zero-based index can reach only 254. Index 255 with zero count and no payload reports a failed reliable split.
+    /// </summary>
+    internal const byte SegmentFaultIndex = byte.MaxValue;
+
+    /// <summary>
     /// Maximum theoretical header size (all optional fields present).
     /// </summary>
     public const int MaximumHeaderSize = TypeSize + SegmentSize;

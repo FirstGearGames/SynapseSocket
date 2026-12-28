@@ -28,6 +28,12 @@ public sealed partial class SynapseManager : IDisposable
     /// Raised when a payload is received from any connection.
     /// </summary>
     public event PacketReceivedHandler? PacketReceived;
+
+    /// <summary>
+    /// Reports that a peer could not split an outgoing reliable message. The second argument is its unused sequence,
+    /// which the peer can reuse immediately. This diagnostic may be lost, duplicated or delayed and never advances delivery.
+    /// </summary>
+    public event Action<SynapseConnection, ushort>? RemoteSplitFailed;
     /// <summary>
     /// Raised once per accepted application message, including messages waiting in an outbound batch
     /// or the send throttle. Flushing a batch does not raise the event again.
@@ -433,6 +439,7 @@ public sealed partial class SynapseManager : IDisposable
             IngressEngine ingressEngine = new(socket, Config, Security, Connections, _transmissionEngine, Telemetry);
 
             ingressEngine.PayloadDelivered += OnPayloadDelivered;
+            ingressEngine.RemoteSplitFailed += OnRemoteSplitFailed;
             ingressEngine.ConnectionEstablished += OnConnectionEstablishedInternal;
             ingressEngine.ConnectionClosed += OnConnectionClosedInternal;
             ingressEngine.TeardownRequested += TeardownConnection;
@@ -1002,6 +1009,21 @@ public sealed partial class SynapseManager : IDisposable
 
         _sockets.Clear();
         _boundEndPoints.Clear();
+    }
+
+    /// <summary>
+    /// Passes the peer diagnostic to subscribers without letting listener failures interrupt delivery.
+    /// </summary>
+    private void OnRemoteSplitFailed(SynapseConnection synapseConnection, ushort sequence)
+    {
+        try
+        {
+            RemoteSplitFailed?.Invoke(synapseConnection, sequence);
+        }
+        catch (Exception listenerException)
+        {
+            UnhandledException?.Invoke(listenerException);
+        }
     }
 
     /// <summary>

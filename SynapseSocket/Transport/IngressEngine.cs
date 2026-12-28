@@ -34,6 +34,10 @@ internal sealed partial class IngressEngine
     /// </summary>
     internal event PayloadDeliveredHandler? PayloadDelivered;
     /// <summary>
+    /// Reports a peer's failed reliable split outside ordered delivery.
+    /// </summary>
+    internal event Action<SynapseConnection, ushort>? RemoteSplitFailed;
+    /// <summary>
     /// Raised when a new connection is established via a successful handshake.
     /// </summary>
     internal event ConnectionHandler? ConnectionEstablished;
@@ -1026,6 +1030,13 @@ internal sealed partial class IngressEngine
         if (type is PacketType.Reliable)
         {
             ProcessReliablePacket(new(buffer, headerSize, payloadLength), length, fromEndPoint, synapseConnection, sequence);
+            return;
+        }
+
+        // A delayed or duplicated fault must not touch a real message using this same sequence.
+        if (type == PacketType.ReliableSegmented && segmentIndex == PacketHeader.SegmentFaultIndex && segmentCount == 0 && payloadLength == 0)
+        {
+            RemoteSplitFailed?.Invoke(synapseConnection, sequence);
             return;
         }
 

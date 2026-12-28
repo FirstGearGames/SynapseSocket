@@ -197,6 +197,25 @@ public sealed partial class TransmissionEngine
     }
 
     /// <summary>
+    /// Reports a rejected split once without placing it in the reliable queue or consuming its sequence.
+    /// </summary>
+    private void SendSegmentFault(SynapseConnection synapseConnection, ushort sequence, uint maximumTransmissionUnit)
+    {
+        int headerSize = PacketHeader.ComputeHeaderSize(PacketType.ReliableSegmented);
+        bool isTokenEnabled = synapseConnection.DataSessionTokenState == DataSessionTokenState.Enabled;
+        int length = headerSize + (isTokenEnabled ? PacketHeader.SessionTokenSize : 0);
+        if (synapseConnection.State != ConnectionState.Connected || length > maximumTransmissionUnit)
+            return;
+
+        byte[] buffer = TrackedArrayPool<byte>.Rent(length);
+        PacketHeader.Write(buffer, PacketType.ReliableSegmented, sequence, sequence, PacketHeader.SegmentFaultIndex, 0);
+        if (isTokenEnabled)
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(headerSize), synapseConnection.RemoteSessionToken);
+
+        SendAndPoolBuffer(new(buffer, 0, length), synapseConnection);
+    }
+
+    /// <summary>
     /// Releases any latency-simulator-delayed packets whose due time has elapsed. Called once per engine poll.
     /// Runs whether or not the simulator is enabled, so packets parked before it was turned off are still delivered.
     /// </summary>
@@ -354,12 +373,32 @@ public sealed partial class TransmissionEngine
             return SendResult.Dropped;
         }
 
-        ushort sequence = 0;
+        ushort sequence = isReliable ? synapseConnection.NextOutgoingSequence : (ushort)0;
+        List<ArraySegment<byte>> segments;
+        int segmentCount;
+        byte[] backingBuffer;
+        try
+        {
+            segments = splitter.Split(payload.AsSpan(), isReliable, out segmentCount, sequence, out backingBuffer, sessionTokenReservedSize);
+        }
+        catch (InvalidOperationException splitException) when (isReliable)
+        {
+            try
+            {
+                SendSegmentFault(synapseConnection, sequence, splitter.MaximumTransmissionUnit);
+            }
+            catch (Exception sendException)
+            {
+                // Failure of the optional notice must never replace the original size error.
+                splitException.Data[nameof(SendSegmentFault)] = sendException;
+            }
 
+            throw;
+        }
+
+        // Only a successfully split message can occupy a position in the reliable stream.
         if (isReliable)
-            sequence = synapseConnection.NextOutgoingSequence++;
-
-        List<ArraySegment<byte>> segments = splitter.Split(payload.AsSpan(), isReliable, out int segmentCount, sequence, out byte[] backingBuffer, sessionTokenReservedSize);
+            synapseConnection.NextOutgoingSequence++;
 
         /* Each segment has room for the token after it. While the session waits on its handshake the room stays empty, and a reliable
          * message's is filled once the session is established, so its resends carry the token. */
