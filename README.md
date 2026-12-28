@@ -169,7 +169,7 @@ A single unsegmented packet carries `MaximumPayloadSize` bytes, which is the MTU
 
 `Send` returns a `SendResult`. Without the send throttle it is `Sent`, or `Dropped` for a reliable payload sent while `Reliable.MaximumPendingPackets` (256) reliable messages already await acknowledgement. With `SendThrottle.Enabled`, each connection sends at most `SendThrottle.MaximumBytesPerRelease` in one release, and starts its next release no sooner than `SendThrottle.MinimumReleaseIntervalMilliseconds` later. A send the open release cannot cover waits in that connection's send queue and returns `Queued`, and `Poll` sends it once a release covers it, in order. This spreads a large burst out so it does not overflow the receiver's socket buffer, which a stock Linux peer caps at about 208 KB. The queue holds at most `SendThrottle.MaximumQueuedBytes`. When a send would take it past that, `SendQueueFullAction.SendOldest` (the default) sends the oldest queued datagrams at once to make room, and `DropNewest` refuses the new payload and returns `Dropped`. A dropped reliable payload never takes a sequence number, so it does not stall the peer's reliable stream, and a segmented payload is dropped whole unless the queue has room for every segment. A queued reliable message's resend timer starts only when it actually leaves. The queue holds no memory until a send first has to wait, and gives it back when it drains. Handshakes, acknowledgements, keep-alives and disconnects are never throttled, and anything still queued when a connection closes is discarded.
 
-`Segment.UnreliableMode` decides what happens to an oversized *unreliable* payload: split it unreliably (the default), split it into reliable segments, or refuse it with an exception. Turning off `Segment.ReliableEnabled` does not, on its own, make an oversized reliable send throw; see the [Segment](#segment) table.
+An oversized reliable payload requires `Segment.ReliableEnabled`. For an oversized unreliable payload, `Segment.UnreliableMode` selects unreliable segments (the default), reliable segments, or rejection. Sending reliable segments also requires `Segment.ReliableEnabled` when the original payload was unreliable.
 
 On the receiving side, `PacketReceived` hands you the `Connection`, the `Payload` as an `ArraySegment<byte>`, and `IsReliable`. The payload is backed by a pooled buffer and is valid only for the duration of the handler.
 
@@ -221,7 +221,7 @@ With `ReceivedPayloadCopyEnabled` set to false, an unsegmented unreliable payloa
 
 | Field | Default | Meaning |
 |---|---|---|
-| `ReliableEnabled` | `true` | Split oversized reliable payloads, and accept reliable segments. When false, this side drops reliable segments unacknowledged, so a sender ends in `ReliableExhausted`; an oversized reliable send throws only if `UnreliableMode` is also `Disabled`, and otherwise still goes out as reliable segments |
+| `ReliableEnabled` | `true` | Allows sending and receiving reliable segments. When false, sends that need reliable segments throw `InvalidOperationException`, including promotion through `SegmentReliable`. Incoming reliable segments are ignored without acknowledgement |
 | `UnreliableMode` | `SegmentUnreliable` | Oversized unreliable payloads: `SegmentUnreliable`, `SegmentReliable`, or `Disabled` (the send throws). `Disabled` also makes this side silently drop unreliable segments it receives, with no violation or event, so a peer on `SegmentUnreliable` never gets its oversized unreliable messages through |
 | `MaximumSegments` | 0 | Most segments one message may use, in both directions: a send that needs more throws, and a received message declaring more is dropped. 0 means the protocol maximum of 255 |
 | `MaximumConcurrentAssembliesPerConnection` | 16 | Incomplete messages a peer may have in flight. A segment that would open one more evicts the oldest incomplete unreliable message, or is dropped without a violation when every open one is reliable. 0 disables |
@@ -530,7 +530,7 @@ The latency simulator delays, drops and reorders **this engine's outbound** pack
 | Payload bytes are wrong when read after the handler | `e.Payload` was kept past the handler | Copy it inside the handler |
 | `InvalidOperationException: Cannot send on a connection that has been closed.` | A connection was used after `ConnectionClosed`, `Stop` or `Dispose` and before its `ConnectionReleased` | Stop sending when `ConnectionClosed` fires, and drop the reference in `ConnectionReleased`. Past that event the same mistake throws nothing and reaches whichever session was handed the object next |
 | `Send` returns `SendResult.Dropped` for a reliable payload with the send throttle off | Reliable sends outpacing acknowledgements: `Reliable.MaximumPendingPackets` (256) messages already await them | Send less often, or raise `Reliable.MaximumPendingPackets` |
-| `InvalidOperationException` that a payload exceeds the MTU-based limit | Unreliable send: `Segment.UnreliableMode` is `Disabled`. Reliable send: `Segment.ReliableEnabled` is false *and* `Segment.UnreliableMode` is `Disabled` | Reliable send: set `Segment.ReliableEnabled` on **both** peers; turning on only `Segment.UnreliableMode` stops the throw, but the payload still goes out as reliable segments, which a receiver with `ReliableEnabled` off drops unacknowledged. Unreliable send: enable `Segment.UnreliableMode` on the sender, and make sure the receiver can take what it sends: `UnreliableMode` enabled for `SegmentUnreliable`, or `ReliableEnabled` on for `SegmentReliable`. Or send less |
+| `InvalidOperationException` that a payload exceeds the MTU-based limit | The payload needs a disabled segmentation mode | Reduce the payload size or enable the required mode on both peers. Reliable segments require `Segment.ReliableEnabled`, including when using `SegmentReliable`. For unreliable segments use `Segment.UnreliableMode = UnreliableSegmentMode.SegmentUnreliable` |
 | An engine keeps raising `ConnectionFailed(Blacklisted)` for one endpoint, and that peer never connects | This engine has banned that peer's signature; the peer is sent nothing | Wait out `BlacklistDurationMilliseconds` (5 minutes), or on the banning engine call `Security.RemoveFromBlacklist(Security.ComputeSignature(endPoint, ReadOnlySpan<byte>.Empty))`. A ban added with `AddToBlacklist` never expires |
 | `Start` throws about an address family | Two bind endpoints of the same family | Bind at most one IPv4 and one IPv6 endpoint |
 | `Connect` throws with full-cone traversal enabled | `ConnectedSocketEnabled` is also set | Turn one of them off |
@@ -581,7 +581,7 @@ SynapseSocket.Tests/                   the test suite
 
 ## Tests
 
-293 xUnit tests in 26 suites. Almost all of them spin up real engines over loopback UDP sockets, with no mocking. Adversarial tests send hand-built datagrams from a plain `Socket`, the same thing a hostile peer on the network does.
+304 xUnit tests in 26 suites. Almost all of them spin up real engines over loopback UDP sockets, with no mocking. Adversarial tests send hand-built datagrams from a plain `Socket`, the same thing a hostile peer on the network does.
 
 | Suite | Tests | Coverage |
 |---|---|---|
@@ -594,7 +594,7 @@ SynapseSocket.Tests/                   the test suite
 | `ConnectionsListIntegrityTests` | 3 | Every connection's recorded list index matching its slot across removals |
 | `ConnectionReleasedTests` | 20 | One release per connection on close, stop, disposal and reconnect. Covers nested polling, successive gaps in reliable delivery and stopping during a batch. |
 | `DisconnectAfterDeliveryTests` | 3 | Final reliable message delivery after loss and suppression of new and reordered payloads during graceful close |
-| `SegmentationTests` | 3 | A large unreliable payload split and reassembled, an oversized reliable send throwing when segmentation is disabled, a declared assembly size above `MaximumReassembledPacketBytes` rejected |
+| `SegmentationTests` | 14 | Large payload reassembly, channel selection and rejection across all segmentation settings, a declared assembly size above `MaximumReassembledPacketBytes` rejected |
 | `OutOfOrderTests` | 3 | Reordered segmented and unsegmented traffic arriving intact |
 | `SendThrottleTests` | 12 | The send throttle off by default, a burst spread over releases, both full-queue actions, queued reliable messages not resent early, a forged acknowledgement of a queued message ignored, segmented payloads queued intact or dropped whole, a warm burst allocating nothing, and with data session tokens queued payloads arriving intact and a split admitted only when the queue holds every segment with its token |
 | `SendBatchTests` | 14 | Batched message delivery and flushing |

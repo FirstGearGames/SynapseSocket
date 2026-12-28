@@ -660,13 +660,14 @@ public sealed partial class SynapseManager : IDisposable
     /// <summary>
     /// Sends a payload immediately on the selected channel, subject to the send throttle.
     /// Submits earlier batches on this connection first. For multiple small messages, see <see cref="SendBatched"/>.
-    /// When the payload exceeds the MTU, behaviour is controlled by <see cref="SegmentConfig.UnreliableMode"/>:
+    /// Oversized reliable payloads require <see cref="SegmentConfig.ReliableEnabled"/>.
+    /// For oversized unreliable payloads, <see cref="SegmentConfig.UnreliableMode"/> selects the channel.
     /// <list type="bullet">
     /// <item><see cref="UnreliableSegmentMode.Disabled"/>: throws.</item>
     /// <item><see cref="UnreliableSegmentMode.SegmentUnreliable"/>: splits into unreliable segments (default).</item>
-    /// <item><see cref="UnreliableSegmentMode.SegmentReliable"/>: splits into reliable segments.</item>
+    /// <item><see cref="UnreliableSegmentMode.SegmentReliable"/>: splits into reliable segments if <see cref="SegmentConfig.ReliableEnabled"/> is true, otherwise throws.</item>
     /// </list>
-    /// Throws <see cref="InvalidOperationException"/> for a connection that has been closed.
+    /// Throws <see cref="InvalidOperationException"/> if the connection is closed or segmentation is disabled for the required channel.
     /// <para>
     /// While <see cref="SendThrottleConfig.Enabled"/>, a payload the connection's open release cannot cover waits in its send queue
     /// for a later <see cref="Poll"/>, and a payload the full queue refuses is not sent at all. The payload is copied either way, so
@@ -721,6 +722,10 @@ public sealed partial class SynapseManager : IDisposable
             // Make reliable if the unreliableSegmentMode permits.
             isReliable = unreliableSegmentMode is UnreliableSegmentMode.SegmentReliable;
         }
+
+        // Check the final channel before renting a splitter or reserving a reliable sequence.
+        if (isReliable && !Config.Segment.ReliableEnabled)
+            throw new InvalidOperationException($"A payload of [{payload.Count}] bytes exceeds the MTU-based limit of [{maximumPayloadSize}] bytes and requires reliable segmentation. Enable Segment.ReliableEnabled or reduce payload size.");
 
         SendResult segmentedSendResult = _transmissionEngine!.SendSegmented(synapseConnection, payload, isReliable, GetOrRentSplitter(synapseConnection));
 

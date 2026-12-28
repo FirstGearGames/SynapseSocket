@@ -47,28 +47,59 @@ public class SegmentationTests
         Assert.Equal(payload, receivedPayload);
     }
 
-    [Fact]
-    public void Reliable_Oversized_Payload_Throws_Clearly()
+    [Theory]
+    [InlineData(false, UnreliableSegmentMode.Disabled, true, null)]
+    [InlineData(false, UnreliableSegmentMode.Disabled, false, null)]
+    [InlineData(false, UnreliableSegmentMode.SegmentUnreliable, true, null)]
+    [InlineData(false, UnreliableSegmentMode.SegmentUnreliable, false, false)]
+    [InlineData(false, UnreliableSegmentMode.SegmentReliable, true, null)]
+    [InlineData(false, UnreliableSegmentMode.SegmentReliable, false, null)]
+    [InlineData(true, UnreliableSegmentMode.Disabled, true, true)]
+    [InlineData(true, UnreliableSegmentMode.Disabled, false, null)]
+    [InlineData(true, UnreliableSegmentMode.SegmentUnreliable, true, true)]
+    [InlineData(true, UnreliableSegmentMode.SegmentUnreliable, false, false)]
+    [InlineData(true, UnreliableSegmentMode.SegmentReliable, true, true)]
+    [InlineData(true, UnreliableSegmentMode.SegmentReliable, false, true)]
+    public void Oversized_Payload_Requires_Enabled_Segmentation(bool isReliableEnabled, UnreliableSegmentMode unreliableSegmentMode, bool isReliable, bool? isReliableExpected)
     {
         int port = TestHarness.GetFreePort();
-        using SynapseManager server = new(TestHarness.ServerConfig(port));
-        using SynapseManager client = new(TestHarness.ClientConfig(c =>
+        using SynapseManager server = new(TestHarness.ServerConfig(port, Configure));
+        using SynapseManager client = new(TestHarness.ClientConfig(Configure));
+        byte[]? receivedPayload = null;
+        bool isReceivedReliable = false;
+        server.PacketReceived += packetReceivedEventArgs =>
         {
-            c.MaximumTransmissionUnit = 256;
-            c.MaximumPacketSize = 512;
-            c.Segment.ReliableEnabled = false;
-            c.Segment.UnreliableMode = UnreliableSegmentMode.Disabled;
-        }));
+            receivedPayload = packetReceivedEventArgs.Payload.ToArray();
+            isReceivedReliable = packetReceivedEventArgs.IsReliable;
+        };
 
         server.Start();
         client.Start();
-
         SynapseConnection synapseConnection = client.Connect(new IPEndPoint(IPAddress.Loopback, port));
-        TestHarness.PumpUntil(() => synapseConnection.State == ConnectionState.Connected, 2000, server, client);
+        Assert.True(TestHarness.PumpUntil(() => synapseConnection.State == ConnectionState.Connected, 2000, server, client));
 
-        byte[] oversizedPayload = new byte[1024];
-        Assert.Throws<InvalidOperationException>(() =>
-            client.Send(synapseConnection, oversizedPayload, isReliable: true));
+        int capacity = client.MaximumPayloadSize - synapseConnection.DataSessionTokenReservedSize;
+        byte[] payload = new byte[capacity + 1];
+        new Random(42).NextBytes(payload);
+
+        // A rejected send must leave the next ordinary packet deliverable on the same channel.
+        if (isReliableExpected is null)
+        {
+            Assert.Throws<InvalidOperationException>(() => client.Send(synapseConnection, payload, isReliable));
+            Assert.Throws<InvalidOperationException>(() => client.SendBatched(synapseConnection, payload, isReliable));
+            payload = payload[..capacity];
+        }
+
+        client.Send(synapseConnection, payload, isReliable);
+        Assert.True(TestHarness.PumpUntil(() => receivedPayload != null, 2000, server, client));
+        Assert.Equal(payload, receivedPayload);
+        Assert.Equal(isReliableExpected ?? isReliable, isReceivedReliable);
+
+        void Configure(SynapseConfig synapseConfig)
+        {
+            synapseConfig.Segment.ReliableEnabled = isReliableEnabled;
+            synapseConfig.Segment.UnreliableMode = unreliableSegmentMode;
+        }
     }
 
     [Fact]

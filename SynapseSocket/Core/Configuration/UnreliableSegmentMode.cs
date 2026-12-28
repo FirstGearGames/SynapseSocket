@@ -18,7 +18,7 @@ public enum UnreliableSegmentMode : byte
     SegmentUnreliable,
 
     /// <summary>
-    /// Split into reliable segments.
+    /// Split into reliable segments. The send throws if <see cref="SegmentConfig.ReliableEnabled"/> is false.
     /// The full message is guaranteed to arrive or the connection is terminated via the reliable retry limit.
     /// </summary>
     SegmentReliable
