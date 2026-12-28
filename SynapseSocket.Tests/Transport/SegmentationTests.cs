@@ -101,6 +101,38 @@ public class SegmentationTests
         }
     }
 
+    /// <summary>
+    /// A rejected payload occupies exactly one ordered position between two normal messages.
+    /// </summary>
+    [Fact]
+    public void Split_Fault_Takes_One_Sequence_Between_Reliable_Messages()
+    {
+        int port = TestHarness.GetFreePort();
+        using SynapseManager server = new(TestHarness.ServerConfig(port));
+        using SynapseManager client = new(TestHarness.ClientConfig(config => config.Segment.MaximumSegments = 2));
+        server.Start();
+        client.Start();
+        SynapseConnection clientSynapseConnection = client.Connect(new IPEndPoint(IPAddress.Loopback, port));
+        Assert.True(TestHarness.PumpUntil(() => clientSynapseConnection.State == ConnectionState.Connected && server.Connections.Count == 1, 2000, server, client));
+        SynapseConnection serverSynapseConnection = server.Connections.Connections[0];
+        clientSynapseConnection.NextOutgoingSequence = 10;
+        serverSynapseConnection.NextExpectedSequence = 10;
+        System.Collections.Generic.List<string> received = [];
+        server.PacketReceived += packet => received.Add($"data {packet.Payload[0]}");
+        server.RemoteSplitFailed += (_, sequence) => received.Add($"fault {sequence}");
+
+        client.Send(clientSynapseConnection, new byte[] { 10 }, isReliable: true);
+        Assert.Throws<InvalidOperationException>(() => client.Send(clientSynapseConnection, new byte[4096], isReliable: true));
+        client.Send(clientSynapseConnection, new byte[] { 12 }, isReliable: true);
+
+        Assert.Equal(13, clientSynapseConnection.NextOutgoingSequence);
+        Assert.Equal(3, clientSynapseConnection.PendingReliableQueue.Count);
+        Assert.True(TestHarness.PumpUntil(() => received.Count >= 3 && clientSynapseConnection.PendingReliableQueue.Count == 0, 3000, server, client));
+        Assert.Equal(new[] { "data 10", "fault 11", "data 12" }, received);
+        Assert.Equal(13, serverSynapseConnection.NextExpectedSequence);
+        Assert.Empty(serverSynapseConnection.ReorderBuffer);
+    }
+
     [Fact]
     public void Ordered_Fault_Leaves_The_Next_Assembly_Intact()
     {
