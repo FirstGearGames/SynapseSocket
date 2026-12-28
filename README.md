@@ -581,7 +581,7 @@ SynapseSocket.Tests/                   the test suite
 
 ## Tests
 
-292 xUnit tests in 26 suites. Almost all of them spin up real engines over loopback UDP sockets, with no mocking. Adversarial tests send hand-built datagrams from a plain `Socket`, the same thing a hostile peer on the network does.
+293 xUnit tests in 26 suites. Almost all of them spin up real engines over loopback UDP sockets, with no mocking. Adversarial tests send hand-built datagrams from a plain `Socket`, the same thing a hostile peer on the network does.
 
 | Suite | Tests | Coverage |
 |---|---|---|
@@ -593,7 +593,7 @@ SynapseSocket.Tests/                   the test suite
 | `ConnectedSocketTests` | 2 | OS-connected sockets in both directions, and the full-cone combination throwing |
 | `ConnectionsListIntegrityTests` | 3 | Every connection's recorded list index matching its slot across removals |
 | `ConnectionReleasedTests` | 20 | One release per connection on close, stop, disposal and reconnect. Covers nested polling, successive gaps in reliable delivery and stopping during a batch. |
-| `DisconnectAfterDeliveryTests` | 2 | A lost reliable payload resent before a closing connection closes, and a closing connection delivering nothing more to the application
+| `DisconnectAfterDeliveryTests` | 3 | Final reliable message delivery after loss and suppression of new and reordered payloads during graceful close |
 | `SegmentationTests` | 3 | A large unreliable payload split and reassembled, an oversized reliable send throwing when segmentation is disabled, a declared assembly size above `MaximumReassembledPacketBytes` rejected |
 | `OutOfOrderTests` | 3 | Reordered segmented and unsegmented traffic arriving intact |
 | `SendThrottleTests` | 12 | The send throttle off by default, a burst spread over releases, both full-queue actions, queued reliable messages not resent early, a forged acknowledgement of a queued message ignored, segmented payloads queued intact or dropped whole, a warm burst allocating nothing, and with data session tokens queued payloads arriving intact and a split admitted only when the queue holds every segment with its token |

@@ -89,4 +89,51 @@ public class DisconnectAfterDeliveryTests
         Assert.True(TestHarness.PumpUntil(() => isClientClosed, WaitMilliseconds, server, client), "The client was never told the connection closed.");
         Assert.True(serverReceivedCount == 0, $"The closing connection delivered [{serverReceivedCount}] of the peer's payloads to the application.");
     }
+
+    /// <summary>
+    /// Closing from the first callback must also suppress messages already removed from the reorder buffer.
+    /// </summary>
+    [Fact]
+    public void DisconnectAfterDelivery_Inside_Reordered_Delivery_Discards_Remaining_Payloads()
+    {
+        int port = TestHarness.GetFreePort();
+        using SynapseManager server = new(TestHarness.ServerConfig(port));
+        using SynapseManager client = new(TestHarness.ClientConfig());
+        server.Start();
+        client.Start();
+        SynapseConnection clientSynapseConnection = client.Connect(new IPEndPoint(IPAddress.Loopback, port));
+        Assert.True(TestHarness.PumpUntil(() => server.Connections.Count == 1 && clientSynapseConnection.State is ConnectionState.Connected, WaitMilliseconds, server, client));
+        SynapseConnection serverSynapseConnection = server.Connections.Connections[0];
+
+        // Hold two messages behind sequence zero and leave the client unpolled so it cannot acknowledge the final message yet.
+        clientSynapseConnection.NextOutgoingSequence = 1;
+        client.Send(clientSynapseConnection, new byte[] { 1 }, isReliable: true);
+        client.Send(clientSynapseConnection, new byte[] { 2 }, isReliable: true);
+        Assert.True(TestHarness.PumpUntil(() => serverSynapseConnection.ReorderBuffer.Count == 2, WaitMilliseconds, server));
+
+        int receivedCount = 0;
+        int receivedValue = -1;
+        bool isClientClosed = false;
+        client.PacketReceived += packet => receivedValue = packet.Payload[0];
+        client.ConnectionClosed += _ => isClientClosed = true;
+        server.PacketReceived += packet =>
+        {
+            receivedCount++;
+            if (packet.Payload[0] != 0)
+                return;
+
+            server.Send(serverSynapseConnection, new byte[] { 7 }, isReliable: true);
+            server.DisconnectAfterDelivery(serverSynapseConnection);
+        };
+
+        clientSynapseConnection.NextOutgoingSequence = 0;
+        client.Send(clientSynapseConnection, new byte[] { 0 }, isReliable: true);
+        Assert.True(TestHarness.PumpUntil(() => serverSynapseConnection.IsClosing, WaitMilliseconds, server));
+        Assert.Equal(1, receivedCount);
+        Assert.Empty(serverSynapseConnection.ReorderBuffer);
+        Assert.Equal(0UL, serverSynapseConnection.ReorderBufferByteCount);
+        Assert.True(TestHarness.PumpUntil(() => isClientClosed, WaitMilliseconds, server, client));
+        Assert.Equal(7, receivedValue);
+        Assert.Equal(1, receivedCount);
+    }
 }

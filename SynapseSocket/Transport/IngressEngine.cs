@@ -1519,7 +1519,7 @@ internal sealed partial class IngressEngine
         int nextIndex = 0;
         try
         {
-            while (nextIndex < toDeliver.Count && IsRunning && !synapseConnection.IsTornDown)
+            while (nextIndex < toDeliver.Count && IsRunning && !synapseConnection.IsTornDown && synapseConnection.CanReceiveData)
             {
                 DeliverReliable(synapseConnection, toDeliver[nextIndex++]);
             }
