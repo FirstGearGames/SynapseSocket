@@ -58,20 +58,28 @@ public class EngineLifecycleTests
         Assert.True(synapseConfig.ReceivedPayloadCopyEnabled);
     }
 
-    [Fact]
-    public void Dispose_Releases_Sockets_And_Stops_Running()
+    /// <summary>
+    /// Verifies that the bound UDP endpoint can be reused as soon as shutdown returns.
+    /// </summary>
+    /// <param name="isDisposing">Whether to dispose the engine or stop it for reuse.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Shutdown_Releases_Sockets_And_Stops_Running(bool isDisposing)
     {
-        int port = TestHarness.GetFreePort();
-        SynapseManager engine = new(TestHarness.ServerConfig(port));
+        using SynapseManager engine = new(TestHarness.ServerConfig(0));
         engine.Start();
         Assert.True(engine.IsRunning);
+        IPEndPoint endPoint = Assert.Single(engine.BoundEndPoints);
 
-        engine.Dispose();
+        if (isDisposing)
+            engine.Dispose();
+        else
+            engine.Stop();
+
         Assert.False(engine.IsRunning);
-
-        // Port should be reusable after dispose.
         using Socket probeSocket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-        probeSocket.Bind(new IPEndPoint(IPAddress.Loopback, port));
+        probeSocket.Bind(endPoint);
     }
 
     [Fact]

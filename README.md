@@ -581,13 +581,13 @@ SynapseSocket.Tests/                   the test suite
 
 ## Tests
 
-282 xUnit tests in 25 suites. Almost all of them spin up real engines over loopback UDP sockets, with no mocking. Adversarial tests send hand-built datagrams from a plain `Socket`, the same thing a hostile peer on the network does.
+292 xUnit tests in 26 suites. Almost all of them spin up real engines over loopback UDP sockets, with no mocking. Adversarial tests send hand-built datagrams from a plain `Socket`, the same thing a hostile peer on the network does.
 
 | Suite | Tests | Coverage |
 |---|---|---|
 | `HandshakeAndChannelTests` | 22 | Handshake on both sides, unreliable and reliable delivery, in-order delivery, echo from a callback, graceful disconnect |
 | `HandshakeAckTests` | 5 | Lost replies and confirmations, delayed duplicates, simultaneous open and replacement of an unconfirmed attempt |
-| `EngineLifecycleTests` | 8 | Start and bind, double start, a config with no bind endpoints or a null config, received payloads copied by default, dispose, send before start, bind failure |
+| `EngineLifecycleTests` | 9 | Start and bind, double start, a config with no bind endpoints or a null config, received payloads copied by default, immediate port reuse after stop or disposal, send before start, bind failure |
 | `KeepAliveAndTimeoutTests` | 3 | Idle timeout, keep-alive preventing it, a receive-only peer surviving |
 | `HandshakeTimeoutTests` | 5 | A pending handshake timed out from when it began, the unset fallback, the full-cone schedule check |
 | `ConnectedSocketTests` | 2 | OS-connected sockets in both directions, and the full-cone combination throwing |
@@ -597,7 +597,9 @@ SynapseSocket.Tests/                   the test suite
 | `SegmentationTests` | 3 | A large unreliable payload split and reassembled, an oversized reliable send throwing when segmentation is disabled, a declared assembly size above `MaximumReassembledPacketBytes` rejected |
 | `OutOfOrderTests` | 3 | Reordered segmented and unsegmented traffic arriving intact |
 | `SendThrottleTests` | 12 | The send throttle off by default, a burst spread over releases, both full-queue actions, queued reliable messages not resent early, a forged acknowledgement of a queued message ignored, segmented payloads queued intact or dropped whole, a warm burst allocating nothing, and with data session tokens queued payloads arriving intact and a split admitted only when the queue holds every segment with its token |
-| `PacketTransformTests` | 8 | `IPacketTransform` end to end through the public API |
+| `SendBatchTests` | 14 | Batched message delivery and flushing |
+| `ParallelSendTests` | 9 | Parallel submission, eligibility and per-peer delivery |
+| `PacketTransformTests` | 10 | `IPacketTransform` end to end through the public API |
 | `ExampleXorPacketTransformTests` | 5 | The XOR example, with the masking observed on the wire |
 | `NatTraversalTests` | 6 | Probe, challenge, echo and handshake; a forged token drawing an echo rather than a handshake; an already-echoed challenge never echoed again; probe rate limiting; a simultaneous punch |
 | `ExploitDefenseTests` | 11 | Oversized and garbage packets, rate floods, blacklisting, malformed headers, handler overrides |
